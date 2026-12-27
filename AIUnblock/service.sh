@@ -20,11 +20,23 @@ LOCKDIR="$MODDIR/.daemon.lock"
 ROUTER_PID_FILE="$MODDIR/.router.pid"
 CORE_BIN="$MODDIR/bin/aiunblock-native"
 SNI_ROUTES="$MODDIR/sni_routes.conf"
+SNI_ROUTES_SYNCED="$MODDIR/sni_routes.synced.conf"
+SNI_ROUTES_USER="$MODDIR/sni_routes.user.conf"
+DIRECT_ONLY_CONF="$MODDIR/direct_only.conf"
+ROUTES_STATUS_FILE="$MODDIR/.routes_status"
+ROUTES_URL="https://raw.githubusercontent.com/AntikFull/root_moduls/main/AIUnblock/sni_routes.conf"
 GATEWAY_DIR="$MODDIR/gateways"
 PROXY_OVERRIDE="$MODDIR/proxies.override"
 SMARTDNS_CONF="$MODDIR/smartdns.conf"
+SMARTDNS_CATALOG_CONF="$MODDIR/smartdns.catalog.conf"
 SMARTDNS_USER_CONF="$MODDIR/smartdns.user.conf"
+CATALOG_STATUS_FILE="$MODDIR/.catalog_status"
+LAST_REFRESH_FILE="$MODDIR/.last_refresh"
 PROXIES_CONF="$MODDIR/proxies.conf"
+CATALOG_URL="https://raw.githubusercontent.com/shurshick/SmartDNS_Manager/main/manager/dns-ai/providers.json"
+# Публичные DNS используются ТОЛЬКО для bootstrap имён DoH-серверов и GitHub,
+# никогда не для резолва целевых AI-доменов.
+BOOTSTRAP_PUBLIC_DNS="8.8.8.8 1.1.1.1 77.88.8.8"
 ROUTER_PORT=15359
 PACKAGES_LIST="/data/system/packages.list"
 
@@ -46,7 +58,7 @@ LOG_MAX_BYTES=524288
 LOG_ROTATE_EVERY=20
 PROBE_MAX_TIME=4
 DOH_MAX_TIME=6
-MAX_PROXY_CANDIDATES=8
+MAX_PROXY_CANDIDATES=16
 XTABLES_WAIT=10
 INIT_RETRIES=5
 INIT_RETRY_DELAY=2
@@ -54,6 +66,7 @@ AUTH_RETRIES=2
 AUTH_RETRY_DELAY=2
 PUBLIC_MIRROR_INTERVAL=600
 FIREWALL_SCAN_INTERVAL=3600
+CATALOG_SYNC_INTERVAL=21600
 DEP_RETRY_DELAY=60
 DEP_RETRIES=10
 AUTO_DIAG_FAILURES=3
@@ -74,6 +87,7 @@ BOOT_COMPLETED=0
 PUBLIC_STORAGE_READY=0
 NATIVE_SELFTEST_LINE=""
 LAST_FIREWALL_SCAN=0
+LAST_CATALOG_SYNC=0
 LAST_PACKAGES_STAMP=""
 LOOP_TICK=0
 BACKOFF_INTERVAL=$FAST_RETRY_MIN
@@ -103,7 +117,7 @@ LAST_FIREWALL_OVERLAP=""
 ROUTER_PID_CACHE=""
 SMARTDNS_USER_DNS=""
 AUTH_DNS_BASE=""
-BLOCKED_LOC=RU
+BLOCKED_LOC="RU,BY"
 # Обычный резолвер: его ответ = сам сервис, а не обход. Кандидаты, совпавшие
 # с этим ответом, отбраковываются при выборе gateway.
 PUBLIC_DNS_CHECK=8.8.8.8
@@ -226,19 +240,40 @@ human_health() {
   esac
 }
 
+active_net_iface() {
+  local route dev=""
+  route=$(ip -4 route get 1.1.1.1 2>/dev/null) || { echo "offline"; return 0; }
+  set -- $route
+  while [ "$#" -gt 1 ]; do
+    if [ "$1" = "dev" ]; then dev="$2"; break; fi
+    shift
+  done
+  echo "${dev:-unknown}"
+}
+
+active_vpn_ifaces() {
+  ip -o link show up 2>/dev/null | awk -F': ' '{print $2}' | cut -d@ -f1 | awk '/^(tun|wg|ppp|ipsec)[0-9]/ { printf "%s ", $1 }'
+}
+
 write_public_report() {
-  local tmp target_count router_text
+  local tmp target_count router_text net_if vpn_ifs
   public_storage_ready || return 1
   tmp="$PUBLIC_LOG_DIR/.AIUnblock_report.$$.tmp"
   target_count=$(all_target_uids 2>/dev/null | wc -w 2>/dev/null)
   router_text="не запущен"; router_running && router_text="работает"
+  net_if=$(active_net_iface)
+  vpn_ifs=$(active_vpn_ifaces)
   {
     echo "AI Unblock RU $MODULE_VERSION_LABEL"
     echo "Обновлено: $(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || date)"
     echo "Статус: $(human_health)"
     echo "Router: $router_text"
+    echo "Сеть: $net_if | VPN: ${vpn_ifs:-нет}"
+    echo "Режим Gemini app: ${GEMINI_APP_MODE:-dnat} | BLOCK_DOT: ${BLOCK_DOT:-0}"
     echo "ABI core: $(cat "$MODDIR/.native_abi" 2>/dev/null || echo unknown)"
     echo "Native: ${NATIVE_SELFTEST_LINE:-отсутствует}"
+    echo "Каталог DNS: $(cat "$CATALOG_STATUS_FILE" 2>/dev/null || echo "не синхронизирован")"
+    echo "Маршруты SNI: $(cat "$ROUTES_STATUS_FILE" 2>/dev/null || echo "встроенные")"
     echo "Найдено UID поддерживаемых приложений: ${target_count:-0}"
     if [ -n "$FIREWALL_OVERLAP_UIDS" ]; then
       echo "Совместимость firewall: ВНИМАНИЕ — сторонние правила для UID:$FIREWALL_OVERLAP_UIDS"
@@ -335,9 +370,9 @@ compose_auth_dns() {
 }
 
 load_proxy_config() {
-  PUBLIC_PROXIES="62.133.62.97 103.27.157.38 103.27.157.100 45.155.204.190 37.230.192.51 95.182.120.241 95.216.204.218 80.253.249.40 185.246.223.127 87.228.47.204"
-  PUBLIC_AI_PROXIES="87.228.47.204 185.246.223.127 103.27.157.38 103.27.157.100 62.133.62.97 45.155.204.190 37.230.192.51 95.182.120.241 95.216.204.218 80.253.249.40"
-  AUTH_DNS_BASE="80.253.249.40 103.27.157.38 103.27.157.100 95.216.204.218 111.88.96.50 111.88.96.51"
+  PUBLIC_PROXIES="217.144.190.216 109.120.187.249 144.31.159.185 31.25.239.132"
+  PUBLIC_AI_PROXIES="217.144.190.216 109.120.187.249 144.31.159.185 31.25.239.132"
+  AUTH_DNS_BASE="111.88.96.50 111.88.96.51"
 
   if [ -r "$PROXIES_CONF" ]; then
     local value
@@ -384,20 +419,92 @@ load_smartdns_file() {
       DNS)
         if is_ipv4 "$address"; then SMARTDNS_USER_DNS=$(append_unique "$SMARTDNS_USER_DNS" "$address"); else log "Smart DNS: некорректный DNS IPv4 $address"; fi
         ;;
-      DOT) log "Smart DNS: DoT '$address' игнорируется — DoT-клиент отсутствует; используйте DOH/DNS" ;;
+      DOT)
+        case "$address" in
+          tls://*) DOH_RESOLVERS=$(append_unique "$DOH_RESOLVERS" "$address") ;;
+          *) DOH_RESOLVERS=$(append_unique "$DOH_RESOLVERS" "tls://$address") ;;
+        esac
+        ;;
       *) log "Smart DNS: неизвестный протокол $protocol" ;;
     esac
   done < "$file"
 }
 
+compose_bootstrap_dns() {
+  local ip out=""
+  for ip in $BOOTSTRAP_PUBLIC_DNS $AUTH_DNS; do
+    is_ipv4 "$ip" || continue
+    out=$(append_unique "$out" "$ip")
+  done
+  echo "$out"
+}
+
+sync_smartdns_catalog() {
+  local force="${1:-0}" bootstrap out err_file err_line ts
+  clock_now
+  if [ "$force" -ne 1 ] && [ -s "$SMARTDNS_CATALOG_CONF" ] &&
+     [ "$LAST_CATALOG_SYNC" -gt 0 ] 2>/dev/null &&
+     [ $((NOW - LAST_CATALOG_SYNC)) -lt "$CATALOG_SYNC_INTERVAL" ] 2>/dev/null; then
+    return 0
+  fi
+  [ -x "$CORE_BIN" ] || return 1
+  bootstrap=$(compose_bootstrap_dns)
+  err_file="$DATA_DIR/.catalog_err.$$"
+  out=$(run_timeout 25 "$CORE_BIN" sync-catalog -url "$CATALOG_URL" -out "$SMARTDNS_CATALOG_CONF" \
+    -bootstrap "$bootstrap" -probe-domain gemini.google.com -timeout 6 -verify=true 2>"$err_file")
+  if [ $? -eq 0 ] && [ -s "$SMARTDNS_CATALOG_CONF" ]; then
+    LAST_CATALOG_SYNC="$NOW"
+    ts=$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || date)
+    printf '%s (%s)\n' "$out" "$ts" > "$CATALOG_STATUS_FILE" 2>/dev/null
+    chmod 0644 "$CATALOG_STATUS_FILE" "$SMARTDNS_CATALOG_CONF" 2>/dev/null
+    rm -f "$err_file"
+    log "SmartDNS catalog обновлён: $out"
+    load_smartdns_resolvers
+    return 0
+  fi
+  err_line=$(head -n 1 "$err_file" 2>/dev/null)
+  rm -f "$err_file"
+  log "SmartDNS catalog: ошибка обновления (${err_line:-unknown}); используем текущий список"
+  return 1
+}
+
+sync_sni_routes() {
+  local force="${1:-0}" bootstrap out err_file err_line ts
+  clock_now
+  if [ "$force" -ne 1 ] && [ -s "$SNI_ROUTES_SYNCED" ] &&
+     [ "$LAST_CATALOG_SYNC" -gt 0 ] 2>/dev/null &&
+     [ $((NOW - LAST_CATALOG_SYNC)) -lt "$CATALOG_SYNC_INTERVAL" ] 2>/dev/null; then
+    return 0
+  fi
+  [ -x "$CORE_BIN" ] || return 1
+  bootstrap=$(compose_bootstrap_dns)
+  err_file="$DATA_DIR/.routes_err.$$"
+  out=$(run_timeout 15 "$CORE_BIN" sync-routes -url "$ROUTES_URL" -out "$SNI_ROUTES_SYNCED" \
+    -bootstrap "$bootstrap" -timeout 6 2>"$err_file")
+  if [ $? -eq 0 ] && [ -s "$SNI_ROUTES_SYNCED" ]; then
+    ts=$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || date)
+    printf '%s (%s)\n' "$out" "$ts" > "$ROUTES_STATUS_FILE" 2>/dev/null
+    chmod 0644 "$ROUTES_STATUS_FILE" "$SNI_ROUTES_SYNCED" 2>/dev/null
+    rm -f "$err_file"
+    log "SNI routes обновлены: $out"
+    return 0
+  fi
+  err_line=$(head -n 1 "$err_file" 2>/dev/null)
+  rm -f "$err_file"
+  log "SNI routes: ошибка обновления (${err_line:-unknown}); используем встроенный список"
+  return 1
+}
+
 load_smartdns_resolvers() {
   DOH_RESOLVERS=""
   SMARTDNS_USER_DNS=""
-  load_smartdns_file "$SMARTDNS_CONF"
+  # Приоритет: пользовательский конфиг -> свежий каталог GitHub -> встроенный seed.
   load_smartdns_file "$SMARTDNS_USER_CONF"
+  load_smartdns_file "$SMARTDNS_CATALOG_CONF"
+  load_smartdns_file "$SMARTDNS_CONF"
   compose_auth_dns
   if [ -z "$DOH_RESOLVERS" ]; then
-    DOH_RESOLVERS="https://dns.malw.link/dns-query https://xbox-dns.ru/dns-query"
+    DOH_RESOLVERS="https://cf.dns-ai.ru/dns-query https://pereval.portbuddy.tech/dns-query https://free.pereval.top/dns-query https://dns.magicdns.ru/dns-query https://xbox-dns.ru/dns-query"
     log "Smart DNS: включён встроенный DoH fallback"
   fi
   log "Smart DNS: DoH=$(echo $DOH_RESOLVERS | wc -w), DNS-auth=$(echo $AUTH_DNS | wc -w)"
@@ -586,13 +693,39 @@ stop_router() {
   rm -f "$ROUTER_PID_FILE"
 }
 
+run_with_gid() {
+  local gid="$1"
+  shift
+  if command -v setpriv >/dev/null 2>&1 && setpriv --egid "$gid" --regid "$gid" true >/dev/null 2>&1; then
+    setpriv --egid "$gid" --regid "$gid" "$@"
+  elif command -v busybox >/dev/null 2>&1 && busybox chpst -u :"$gid" true >/dev/null 2>&1; then
+    busybox chpst -u :"$gid" "$@"
+  elif command -v su >/dev/null 2>&1; then
+    su 0 -g "$gid" -c "$*"
+  else
+    "$@"
+  fi
+}
+
 start_router() {
-  local pid attempt
+  local pid attempt route_files resolver_files bootstrap fallbacks
   router_running && return 0
   stop_router
   [ -x "$CORE_BIN" ] || return 1
   [ -s "$SNI_ROUTES" ] || return 1
-  "$CORE_BIN" router -listen "127.0.0.1:$ROUTER_PORT" -routes "$SNI_ROUTES" -gateway-dir "$GATEWAY_DIR" >> "$ROUTER_LOG" 2>&1 &
+  route_files="$SNI_ROUTES,$SNI_ROUTES_SYNCED,$SNI_ROUTES_USER"
+  resolver_files="$SMARTDNS_USER_CONF,$SMARTDNS_CATALOG_CONF,$SMARTDNS_CONF"
+  bootstrap=$(compose_bootstrap_dns | tr ' ' ',')
+  fallbacks=$(echo $PROXIES | tr ' ' ',')
+  "$CORE_BIN" router \
+    -gid 23333 \
+    -listen "127.0.0.1:$ROUTER_PORT" \
+    -routes "$route_files" \
+    -direct-only "$DIRECT_ONLY_CONF" \
+    -resolver-files "$resolver_files" \
+    -bootstrap "$bootstrap" \
+    -fallback-proxies "$fallbacks" \
+    -gateway-dir "$GATEWAY_DIR" >> "$ROUTER_LOG" 2>&1 &
   pid=$!
   echo "$pid" > "$ROUTER_PID_FILE"
   chmod 0600 "$ROUTER_PID_FILE" 2>/dev/null
@@ -660,6 +793,7 @@ init_chains() {
   done
   ensure_chain 4 mangle AIUNBLOCK_MANGLE 2>/dev/null || true
   ensure_chain 4 filter AIUNBLOCK_QUIC || return 1
+  ensure_chain 4 filter AIUNBLOCK_DOT || return 1
   ensure_chain 4 filter AIUNBLOCK_FAIL || return 1
   if [ "$IPV6_SUPPORTED" -eq 1 ]; then ensure_chain 6 filter AIUNBLOCK_V6 || return 1; fi
   return 0
@@ -698,6 +832,15 @@ install_hooks() {
   ipt -C OUTPUT -p udp --dport 443 $CMT -j AIUNBLOCK_QUIC 2>/dev/null ||
     ipt -I OUTPUT 1 -p udp --dport 443 $CMT -j AIUNBLOCK_QUIC || return 1
 
+  while ipt -C OUTPUT -p tcp --dport 853 $CMT -j AIUNBLOCK_DOT 2>/dev/null; do
+    [ "$BLOCK_DOT" = 1 ] && break
+    ipt -D OUTPUT -p tcp --dport 853 $CMT -j AIUNBLOCK_DOT 2>/dev/null || break
+  done
+  if [ "$BLOCK_DOT" = 1 ]; then
+    ipt -C OUTPUT -p tcp --dport 853 $CMT -j AIUNBLOCK_DOT 2>/dev/null ||
+      ipt -I OUTPUT 1 -p tcp --dport 853 $CMT -j AIUNBLOCK_DOT || return 1
+  fi
+
   ipt -t nat -C OUTPUT -p tcp --dport 443 $CMT -j AIUNBLOCK_OUT 2>/dev/null ||
     ipt -t nat -I OUTPUT 1 -p tcp --dport 443 $CMT -j AIUNBLOCK_OUT || return 1
 
@@ -715,6 +858,14 @@ install_hooks() {
       ip6t -I OUTPUT 1 -p tcp --dport 443 $CMT -j AIUNBLOCK_V6 || return 1
     ip6t -C OUTPUT -p udp --dport 443 $CMT -j AIUNBLOCK_V6 2>/dev/null ||
       ip6t -I OUTPUT 1 -p udp --dport 443 $CMT -j AIUNBLOCK_V6 || return 1
+    while ip6t -C OUTPUT -p tcp --dport 853 $CMT -j AIUNBLOCK_V6 2>/dev/null; do
+      [ "$BLOCK_DOT" = 1 ] && break
+      ip6t -D OUTPUT -p tcp --dport 853 $CMT -j AIUNBLOCK_V6 2>/dev/null || break
+    done
+    if [ "$BLOCK_DOT" = 1 ]; then
+      ip6t -C OUTPUT -p tcp --dport 853 $CMT -j AIUNBLOCK_V6 2>/dev/null ||
+        ip6t -I OUTPUT 1 -p tcp --dport 853 $CMT -j AIUNBLOCK_V6 || return 1
+    fi
   fi
   return 0
 }
@@ -731,11 +882,17 @@ apply_uid_rules() {
     echo "-A AIUNBLOCK_SNI -p tcp --dport 443 -j REDIRECT --to-ports $ROUTER_PORT"
     echo "-A AIUNBLOCK_SNI -j RETURN"
     echo "-F AIUNBLOCK_OUT"
+    echo "-A AIUNBLOCK_OUT -m owner --gid-owner 23333 -j RETURN"
+    echo "-A AIUNBLOCK_OUT -o tun+ -j RETURN"
+    echo "-A AIUNBLOCK_OUT -o wg+ -j RETURN"
+    echo "-A AIUNBLOCK_OUT -o ppp+ -j RETURN"
     if [ "$router_ok" -eq 1 ] && [ -n "$CURRENT_GEMINI" ] && [ "$GEMINI_ROUTER_READY" -eq 1 ]; then
       for uid in $GEMINI_SNI_UIDS; do echo "-A AIUNBLOCK_OUT -m owner --uid-owner $uid -j AIUNBLOCK_SNI"; done
-    fi
-    if [ -n "$CURRENT_GEMINI" ]; then
-      for uid in $GEMINI_UIDS; do echo "-A AIUNBLOCK_OUT -m owner --uid-owner $uid -j GEMINI_DNAT"; done
+      if [ "${GEMINI_APP_MODE:-dnat}" = "sni" ]; then
+        for uid in $GEMINI_UIDS; do echo "-A AIUNBLOCK_OUT -m owner --uid-owner $uid -j AIUNBLOCK_SNI"; done
+      else
+        for uid in $GEMINI_UIDS; do echo "-A AIUNBLOCK_OUT -m owner --uid-owner $uid -j GEMINI_DNAT"; done
+      fi
     fi
     if [ "$router_ok" -eq 1 ] && [ -n "$CURRENT_NOTEBOOK" ] && [ "$NOTEBOOK_ROUTER_READY" -eq 1 ]; then
       for uid in $NOTEBOOK_UIDS; do echo "-A AIUNBLOCK_OUT -m owner --uid-owner $uid -j AIUNBLOCK_SNI"; done
@@ -752,6 +909,10 @@ apply_uid_rules() {
     echo ":AIUNBLOCK_QUIC - [0:0]"
     echo ":AIUNBLOCK_FAIL - [0:0]"
     echo "-F AIUNBLOCK_QUIC"
+    echo "-A AIUNBLOCK_QUIC -m owner --gid-owner 23333 -j RETURN"
+    echo "-A AIUNBLOCK_QUIC -o tun+ -j RETURN"
+    echo "-A AIUNBLOCK_QUIC -o wg+ -j RETURN"
+    echo "-A AIUNBLOCK_QUIC -o ppp+ -j RETURN"
     if [ -n "$CURRENT_GEMINI" ] && [ "$router_ok" -eq 1 ] && [ "$GEMINI_ROUTER_READY" -eq 1 ]; then
       for uid in $GEMINI_SNI_UIDS; do echo "-A AIUNBLOCK_QUIC -m owner --uid-owner $uid -j $REJECT4_TARGET"; done
       for uid in $GEMINI_UIDS; do echo "-A AIUNBLOCK_QUIC -m owner --uid-owner $uid -j $REJECT4_TARGET"; done
@@ -769,7 +930,19 @@ apply_uid_rules() {
     if [ -n "$CURRENT_GROK" ] || [ "$FAIL_MODE" = 1 ]; then for uid in $GROK_UIDS; do echo "-A AIUNBLOCK_QUIC -m owner --uid-owner $uid -j $REJECT4_TARGET"; done; fi
     echo "-A AIUNBLOCK_QUIC -j RETURN"
 
+    echo ":AIUNBLOCK_DOT - [0:0]"
+    echo "-F AIUNBLOCK_DOT"
+    echo "-A AIUNBLOCK_DOT -m owner --gid-owner 23333 -j RETURN"
+    echo "-A AIUNBLOCK_DOT -o tun+ -j RETURN"
+    echo "-A AIUNBLOCK_DOT -o wg+ -j RETURN"
+    echo "-A AIUNBLOCK_DOT -o ppp+ -j RETURN"
+    if [ "${BLOCK_DOT:-0}" = 1 ]; then
+      for uid in $(all_target_uids); do echo "-A AIUNBLOCK_DOT -m owner --uid-owner $uid -j $REJECT4_TCP_TARGET"; done
+    fi
+    echo "-A AIUNBLOCK_DOT -j RETURN"
+
     echo "-F AIUNBLOCK_FAIL"
+    echo "-A AIUNBLOCK_FAIL -m owner --gid-owner 23333 -j RETURN"
     if [ "$FAIL_MODE" = 1 ]; then
       if [ -z "$CURRENT_GEMINI" ] || [ "$router_ok" -eq 0 ] || [ "$GEMINI_ROUTER_READY" -eq 0 ]; then
         for uid in $GEMINI_SNI_UIDS $GEMINI_UIDS; do echo "-A AIUNBLOCK_FAIL -m owner --uid-owner $uid -j $REJECT4_TCP_TARGET"; done
@@ -788,6 +961,10 @@ apply_uid_rules() {
       echo "*filter"
       echo ":AIUNBLOCK_V6 - [0:0]"
       echo "-F AIUNBLOCK_V6"
+      echo "-A AIUNBLOCK_V6 -m owner --gid-owner 23333 -j RETURN"
+      echo "-A AIUNBLOCK_V6 -o tun+ -j RETURN"
+      echo "-A AIUNBLOCK_V6 -o wg+ -j RETURN"
+      echo "-A AIUNBLOCK_V6 -o ppp+ -j RETURN"
       if [ -n "$CURRENT_GEMINI" ] && [ "$router_ok" -eq 1 ] && [ "$GEMINI_ROUTER_READY" -eq 1 ]; then
         for uid in $GEMINI_SNI_UIDS; do echo "-A AIUNBLOCK_V6 -m owner --uid-owner $uid -j $REJECT6_TARGET"; done
         for uid in $GEMINI_UIDS; do echo "-A AIUNBLOCK_V6 -m owner --uid-owner $uid -j $REJECT6_TARGET"; done
@@ -812,6 +989,10 @@ apply_uid_rules() {
     echo "*mangle"
     echo ":AIUNBLOCK_MANGLE - [0:0]"
     echo "-F AIUNBLOCK_MANGLE"
+    echo "-A AIUNBLOCK_MANGLE -m owner --gid-owner 23333 -j RETURN"
+    echo "-A AIUNBLOCK_MANGLE -o tun+ -j RETURN"
+    echo "-A AIUNBLOCK_MANGLE -o wg+ -j RETURN"
+    echo "-A AIUNBLOCK_MANGLE -o ppp+ -j RETURN"
     for uid in $(all_target_uids); do
       echo "-A AIUNBLOCK_MANGLE -m owner --uid-owner $uid -j RETURN"
     done
@@ -864,11 +1045,16 @@ publish_gateway() {
   chmod 0600 "$tmp" 2>/dev/null
   mv -f "$tmp" "$path"
 }
+clear_gateway() {
+  rm -f "$(gateway_path "$1")" 2>/dev/null || true
+}
 
-# внутри нативного ядра, обычный DNS используется только если DoH не ответил.
-# на каждый DNS-сервер в запасном пути.
+# внутри нативного ядра, обычный DNS используется только если DoH не ответил или вернул origin IP.
+# Bootstrap (включая публичные DNS) используется ТОЛЬКО для резолва хостнеймов DoH-резолверов.
 discover_doh_gateways() {
-  local domain="$1" token="$2" ip source discovered=""
+  local domain="$1" token="$2" ip source discovered="" bootstrap err_file err_line err_count=0
+  bootstrap=$(compose_bootstrap_dns)
+  err_file="$GATEWAY_DIR/.doh_err.$$.$token"
   while read -r ip source; do
     is_ipv4 "$ip" || continue
     case " $discovered " in *" $ip "*) continue ;; esac
@@ -876,9 +1062,17 @@ discover_doh_gateways() {
     log "Resolve[$token]: получен gateway $ip через $source"
   done <<EOF
 $(run_timeout $((DOH_MAX_TIME + 6)) "$CORE_BIN" resolve -domain "$domain" \
-    -resolvers "$DOH_RESOLVERS" -dns "$AUTH_DNS" -bootstrap "$AUTH_DNS" \
-    -timeout "$DOH_MAX_TIME" 2>/dev/null)
+    -resolvers "$DOH_RESOLVERS" -dns "$AUTH_DNS" -bootstrap "$bootstrap" \
+    -timeout "$DOH_MAX_TIME" 2>"$err_file")
 EOF
+  if [ -z "$discovered" ] && [ -s "$err_file" ]; then
+    while read -r err_line; do
+      [ -n "$err_line" ] || continue
+      err_count=$((err_count + 1))
+      [ "$err_count" -le 6 ] && log "Resolve[$token]: $err_line"
+    done < "$err_file"
+  fi
+  rm -f "$err_file"
   echo "$discovered"
 }
 
@@ -887,32 +1081,37 @@ EOF
 # Go-рантайма на один неудачный подбор gateway.
 # Правило выбора прежнее: побеждает первый по порядку кандидат, прошедший ВСЕ домены.
 probe_candidates_parallel() {
-  local candidates="$1" domains="$2" selected
+  local candidates="$1" domains="$2" prefer="${3:-}" selected
   [ -n "$candidates" ] || return 1
-  selected=$(run_timeout $((PROBE_MAX_TIME * 5 + 4)) "$CORE_BIN" probe \
-    -candidates "$candidates" -domains "$domains" \
-    -timeout "$PROBE_MAX_TIME" -max "$MAX_PROXY_CANDIDATES" \
-    -reject-loc "$BLOCKED_LOC" -public-dns "$PUBLIC_DNS_CHECK" 2>/dev/null | head -n 1)
+  if [ -n "$prefer" ]; then
+    selected=$(run_timeout $((PROBE_MAX_TIME * 6 + 6)) "$CORE_BIN" probe \
+      -candidates "$candidates" -domains "$domains" -prefer-domains "$prefer" \
+      -timeout "$PROBE_MAX_TIME" -max "$MAX_PROXY_CANDIDATES" \
+      -reject-loc "$BLOCKED_LOC" -public-dns "$PUBLIC_DNS_CHECK" 2>/dev/null | head -n 1)
+  else
+    selected=$(run_timeout $((PROBE_MAX_TIME * 5 + 4)) "$CORE_BIN" probe \
+      -candidates "$candidates" -domains "$domains" \
+      -timeout "$PROBE_MAX_TIME" -max "$MAX_PROXY_CANDIDATES" \
+      -reject-loc "$BLOCKED_LOC" -public-dns "$PUBLIC_DNS_CHECK" 2>/dev/null | head -n 1)
+  fi
   is_ipv4 "$selected" || return 1
   echo "$selected"
 }
 
 select_proxy() {
-  local current="$1" domains="$2" candidates="$3" discovery_domain="$4" token="$5" discovered dedup="" ip selected
+  local current="$1" domains="$2" candidates="$3" discovery_domain="$4" token="$5" prefer="${6:-}" discovered dedup="" ip selected
   discovered=$(discover_doh_gateways "$discovery_domain" "$token")
   case " $candidates $discovered " in
     *" $current "*) ;;
     *) current="" ;;
   esac
-  if [ -n "$current" ] && probe_candidates_parallel "$current" "$domains" >/dev/null 2>&1; then
-    echo "$current"; return 0
-  fi
-  for ip in $discovered $candidates; do
+  # Кандидаты с полным покрытием (из proxies.conf / prefer) не должны вытесняться
+  # частичными прокси: проверяем и текущий, и свежие, и резервные, чтобы выбрать лучший.
+  for ip in $current $candidates $discovered; do
     is_ipv4 "$ip" || continue
-    [ "$ip" = "$current" ] && continue
     dedup=$(append_unique "$dedup" "$ip")
   done
-  selected=$(probe_candidates_parallel "$dedup" "$domains") || return 1
+  selected=$(probe_candidates_parallel "$dedup" "$domains" "$prefer") || return 1
   [ -n "$selected" ] && echo "$selected"
 }
 
@@ -1040,10 +1239,10 @@ router_tls_probe() {
 }
 
 selector_start() {
-  local name="$1" current="$2" domains="$3" candidates="$4" discovery="$5" outdir="$6"
+  local name="$1" current="$2" domains="$3" candidates="$4" discovery="$5" outdir="$6" prefer="${7:-}"
   (
     local selected
-    selected=$(select_proxy "$current" "$domains" "$candidates" "$discovery" "$name") || exit 1
+    selected=$(select_proxy "$current" "$domains" "$candidates" "$discovery" "$name" "$prefer") || exit 1
     is_ipv4 "$selected" || exit 1
     printf '%s\n' "$selected" > "$outdir/$name"
   ) &
@@ -1051,13 +1250,14 @@ selector_start() {
 }
 
 refresh_proxy_rules() {
-  local dir="$GATEWAY_DIR/.select.$$" old selected gemini_probe_domains gemini_aux_probe_domains
+  local dir="$GATEWAY_DIR/.select.$$" old selected gemini_probe_domains gemini_prefer_domains gemini_aux_probe_domains
   SELECTOR_PIDS=""
   rm -rf "$dir"; mkdir -p "$dir" || return 1
 
-  gemini_probe_domains="gemini.google.com robinfrontend-pa.googleapis.com proactivebackend-pa.googleapis.com"
+  gemini_probe_domains="gemini.google.com robinfrontend-pa.googleapis.com proactivebackend-pa.googleapis.com aisandbox-pa.googleapis.com assistant-s3-pa.googleapis.com"
+  gemini_prefer_domains="accounts.google.com oauth2.googleapis.com assistant-pa.googleapis.com location.googleapis.com geolocation.googleapis.com"
   gemini_aux_probe_domains="aisandbox-pa.googleapis.com assistant-s3-pa.googleapis.com alkalimakersuite-pa.clients6.google.com"
-  [ -n "$GEMINI_SNI_UIDS$GEMINI_UIDS" ] && selector_start gemini "$CURRENT_GEMINI" "$gemini_probe_domains" "$PROXIES" gemini.google.com "$dir"
+  [ -n "$GEMINI_SNI_UIDS$GEMINI_UIDS" ] && selector_start gemini "$CURRENT_GEMINI" "$gemini_probe_domains" "$PROXIES" gemini.google.com "$dir" "$gemini_prefer_domains"
   [ -n "$NOTEBOOK_UIDS" ] && selector_start notebook "$CURRENT_NOTEBOOK" "notebooklm-pa.googleapis.com" "$PROXIES" notebooklm-pa.googleapis.com "$dir"
   [ -n "$CHATGPT_UIDS" ] && selector_start chatgpt "$CURRENT_CHATGPT" "chatgpt.com" "$AI_PROXIES" chatgpt.com "$dir"
   [ -n "$CLAUDE_UIDS" ] && selector_start claude "$CURRENT_CLAUDE" "claude.ai" "$AI_PROXIES" claude.ai "$dir"
@@ -1071,36 +1271,36 @@ refresh_proxy_rules() {
       CURRENT_GEMINI="$selected"; [ "$old" = "$selected" ] || log "Gateway Gemini: $selected"
       GEMINI_ROUTER_READY=1
       if ! router_tls_probe "gemini.google.com robinfrontend-pa.googleapis.com proactivebackend-pa.googleapis.com generativelanguage.googleapis.com"; then
-        GEMINI_ROUTER_READY=0; RETRY_SOON=1; log "Gateway Gemini найден, но сквозная TLS-проверка SNI-router не пройдена"
+        CURRENT_GEMINI=""; GEMINI_ROUTER_READY=0; clear_gateway gemini; RETRY_SOON=1; log "Gateway Gemini найден, но сквозная TLS-проверка SNI-router не пройдена"
       elif [ "$old" != "$selected" ] && ! router_tls_probe "$gemini_aux_probe_domains"; then
         # Новые/вспомогательные endpoint'ы не должны валить весь Gemini: основной
         # health-check остаётся на стабильной четвёрке, а здесь только диагностика.
         log "Gateway Gemini: основной SNI-путь OK, но не все дополнительные Gemini/AI Studio SNI прошли TLS-проверку"
       fi
     else
-      CURRENT_GEMINI=""; GEMINI_ROUTER_READY=0; RETRY_SOON=1; log "Gateway Gemini не найден"
+      CURRENT_GEMINI=""; GEMINI_ROUTER_READY=0; clear_gateway gemini; RETRY_SOON=1; log "Gateway Gemini не найден"
     fi
   fi
   if [ -n "$NOTEBOOK_UIDS" ]; then
     old="$CURRENT_NOTEBOOK"; selected=$(cat "$dir/notebook" 2>/dev/null)
     if is_ipv4 "$selected" && publish_gateway notebook "$selected"; then
       CURRENT_NOTEBOOK="$selected"; [ "$old" = "$selected" ] || log "Gateway NotebookLM: $selected"
-      if router_tls_probe "notebooklm-pa.googleapis.com"; then NOTEBOOK_ROUTER_READY=1; else NOTEBOOK_ROUTER_READY=0; RETRY_SOON=1; log "Gateway NotebookLM найден, но сквозная TLS-проверка SNI-router не пройдена"; fi
+      if router_tls_probe "notebooklm-pa.googleapis.com"; then NOTEBOOK_ROUTER_READY=1; else NOTEBOOK_ROUTER_READY=0; clear_gateway notebook; CURRENT_NOTEBOOK=""; RETRY_SOON=1; log "Gateway NotebookLM найден, но сквозная TLS-проверка SNI-router не пройдена"; fi
     else
-      CURRENT_NOTEBOOK=""; NOTEBOOK_ROUTER_READY=0; RETRY_SOON=1; log "Gateway NotebookLM не найден"
+      CURRENT_NOTEBOOK=""; NOTEBOOK_ROUTER_READY=0; clear_gateway notebook; RETRY_SOON=1; log "Gateway NotebookLM не найден"
     fi
   fi
   if [ -n "$CHATGPT_UIDS" ]; then
     old="$CURRENT_CHATGPT"; selected=$(cat "$dir/chatgpt" 2>/dev/null)
-    if is_ipv4 "$selected" && apply_service_rules CHATGPT_DNAT "$selected" && publish_gateway chatgpt "$selected"; then CURRENT_CHATGPT="$selected"; [ "$old" = "$selected" ] || log "Gateway ChatGPT: $selected"; else CURRENT_CHATGPT=""; RETRY_SOON=1; log "Gateway ChatGPT не найден"; fi
+    if is_ipv4 "$selected" && apply_service_rules CHATGPT_DNAT "$selected" && publish_gateway chatgpt "$selected"; then CURRENT_CHATGPT="$selected"; [ "$old" = "$selected" ] || log "Gateway ChatGPT: $selected"; else CURRENT_CHATGPT=""; clear_gateway chatgpt; RETRY_SOON=1; log "Gateway ChatGPT не найден"; fi
   fi
   if [ -n "$CLAUDE_UIDS" ]; then
     old="$CURRENT_CLAUDE"; selected=$(cat "$dir/claude" 2>/dev/null)
-    if is_ipv4 "$selected" && apply_service_rules CLAUDE_DNAT "$selected" && publish_gateway claude "$selected"; then CURRENT_CLAUDE="$selected"; [ "$old" = "$selected" ] || log "Gateway Claude: $selected"; else CURRENT_CLAUDE=""; RETRY_SOON=1; log "Gateway Claude не найден"; fi
+    if is_ipv4 "$selected" && apply_service_rules CLAUDE_DNAT "$selected" && publish_gateway claude "$selected"; then CURRENT_CLAUDE="$selected"; [ "$old" = "$selected" ] || log "Gateway Claude: $selected"; else CURRENT_CLAUDE=""; clear_gateway claude; RETRY_SOON=1; log "Gateway Claude не найден"; fi
   fi
   if [ -n "$GROK_UIDS" ]; then
     old="$CURRENT_GROK"; selected=$(cat "$dir/grok" 2>/dev/null)
-    if is_ipv4 "$selected" && apply_service_rules GROK_DNAT "$selected" && publish_gateway grok "$selected"; then CURRENT_GROK="$selected"; [ "$old" = "$selected" ] || log "Gateway Grok: $selected"; else CURRENT_GROK=""; RETRY_SOON=1; log "Gateway Grok не найден"; fi
+    if is_ipv4 "$selected" && apply_service_rules GROK_DNAT "$selected" && publish_gateway grok "$selected"; then CURRENT_GROK="$selected"; [ "$old" = "$selected" ] || log "Gateway Grok: $selected"; else CURRENT_GROK=""; clear_gateway grok; RETRY_SOON=1; log "Gateway Grok не найден"; fi
   fi
   rm -rf "$dir"
 }
@@ -1139,12 +1339,13 @@ refresh_all() {
   [ "$WAITING_FOR_NETWORK" -eq 1 ] && log "IPv4-сеть появилась"
   WAITING_FOR_NETWORK=0; NETWORK_WAIT_LOGGED=0; RETRY_SOON=0
 
+  sync_smartdns_catalog 0 || true
+  sync_sni_routes 0 || true
+
+  # UDP/53 авторизация теперь best-effort: DoH-провайдеры из SmartDNS_Manager
+  # работают по HTTPS без неё, поэтому сбой UDP/53 больше не блокирует весь цикл.
   if ! authorize_ips_with_retry; then
-    RETRY_SOON=1
-    log "DNS-auth не подтверждён; применён fail-mode=$FAIL_MODE"
-    apply_failure_rules || log "ОШИБКА: failure rules после DNS-auth"
-    LAST_HEALTH="problem"
-    return 0
+    log "DNS-auth не подтверждён (неблокирующе); продолжаем через DoH и резервные шлюзы"
   fi
 
   refresh_proxy_rules
@@ -1193,11 +1394,20 @@ next_check_interval() {
   fi
 }
 
+write_refresh_marker() {
+  local ts tmp
+  ts=$(date +%s 2>/dev/null || echo 0)
+  tmp="$LAST_REFRESH_FILE.tmp.$$"
+  printf '%s %s\n' "$ts" "$LAST_HEALTH" > "$tmp" 2>/dev/null && mv -f "$tmp" "$LAST_REFRESH_FILE" 2>/dev/null
+  chmod 0644 "$LAST_REFRESH_FILE" 2>/dev/null
+}
+
 # Полный цикл обслуживания: обновление + диагностика + планирование следующего запуска.
 run_cycle() {
   refresh_all
   maybe_auto_diag
   mirror_public_logs
+  write_refresh_marker
   next_check_interval
   clock_now
   NEXT_REFRESH=$((NOW + NEXT_INTERVAL))
@@ -1267,6 +1477,16 @@ main_loop() {
     if [ -f "$MODDIR/.reload" ]; then
       rm -f "$MODDIR/.reload"
       reload_runtime_config
+      if [ -f "$MODDIR/.sync_catalog" ]; then
+        rm -f "$MODDIR/.sync_catalog"
+        sync_smartdns_catalog 1 || true
+      fi
+      run_cycle
+    elif [ -f "$MODDIR/.sync_catalog" ]; then
+      rm -f "$MODDIR/.sync_catalog"
+      reload_runtime_config
+      sync_smartdns_catalog 1 || true
+      sync_sni_routes 1 || true
       run_cycle
     elif [ -f "$MODDIR/.force_refresh" ]; then
       rm -f "$MODDIR/.force_refresh"

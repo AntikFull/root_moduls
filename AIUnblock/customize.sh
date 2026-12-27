@@ -89,7 +89,9 @@ for text_file in \
   "$MODPATH/apps.list" \
   "$MODPATH/locale_apps.list" \
   "$MODPATH/sni_routes.conf" \
-  "$MODPATH/smartdns.conf"; do
+  "$MODPATH/direct_only.conf" \
+  "$MODPATH/smartdns.conf" \
+  "$MODPATH/proxies.conf"; do
   [ -f "$text_file" ] && sed -i 's/\r$//' "$text_file" 2>/dev/null
 done
 
@@ -99,6 +101,7 @@ if [ "$OLD_MODPATH" != "$MODPATH" ] && [ -d "$OLD_MODPATH" ]; then
     app_locales.state \
     proxies.override \
     smartdns.user.conf \
+    sni_routes.user.conf \
     apps.user.list; do
     [ -f "$OLD_MODPATH/$state_file" ] && cp -f "$OLD_MODPATH/$state_file" "$MODPATH/$state_file"
   done
@@ -107,7 +110,7 @@ if [ "$OLD_MODPATH" != "$MODPATH" ] && [ -d "$OLD_MODPATH" ]; then
   rm -rf "$MODPATH/gateways" 2>/dev/null
 fi
 
-rm -f "$MODPATH/skip_mount" "$MODPATH/.force_refresh" "$MODPATH/.reload"
+rm -f "$MODPATH/skip_mount" "$MODPATH/.force_refresh" "$MODPATH/.reload" "$MODPATH/.sync_catalog" "$MODPATH/.last_refresh" "$MODPATH/.catalog_status" "$MODPATH/.routes_status"
 
 AIUNBLOCK_CONFIG_FILE="$MODPATH/install.conf"
 . "$MODPATH/lib/config.sh"

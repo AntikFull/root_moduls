@@ -43,3 +43,7 @@ func originalDst(c *net.TCPConn) (*net.TCPAddr, error) {
 	}
 	return out, nil
 }
+
+func setProcessGID(gid int) error {
+	return syscall.Setgid(gid)
+}

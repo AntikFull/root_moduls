@@ -1,0 +1,12 @@
+obj/
+build/
+.build/
+*.log
+*.pid
+*.tmp
+*.bak
+*.zip
+Archive/
+.service.lock/
+.watchdog.pid
+.applied_version

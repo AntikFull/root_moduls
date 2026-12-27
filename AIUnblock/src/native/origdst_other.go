@@ -13,3 +13,7 @@ import (
 func originalDst(c *net.TCPConn) (*net.TCPAddr, error) {
 	return nil, errors.New("SO_ORIGINAL_DST is only available on Linux/Android")
 }
+
+func setProcessGID(gid int) error {
+	return nil
+}

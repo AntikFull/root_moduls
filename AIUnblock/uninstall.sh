@@ -47,14 +47,17 @@ remove_firewall_rules() {
   delete_all iptables -t mangle -D OUTPUT -p tcp --dport 443 -j AIUNBLOCK_MANGLE
   delete_all iptables -t nat -D OUTPUT -p tcp --dport 443 -m comment --comment AIUNBLOCK -j AIUNBLOCK_OUT
   delete_all iptables -D OUTPUT -p udp --dport 443 -m comment --comment AIUNBLOCK -j AIUNBLOCK_QUIC
+  delete_all iptables -D OUTPUT -p tcp --dport 853 -m comment --comment AIUNBLOCK -j AIUNBLOCK_DOT
   delete_all iptables -D OUTPUT -p tcp --dport 443 -m comment --comment AIUNBLOCK_FAIL -j AIUNBLOCK_FAIL
   delete_all iptables -D OUTPUT -p tcp --dport 443 -m comment --comment AIUNBLOCK -j AIUNBLOCK_GUARD
   delete_all ip6tables -D OUTPUT -p tcp --dport 443 -m comment --comment AIUNBLOCK -j AIUNBLOCK_V6
   delete_all ip6tables -D OUTPUT -p udp --dport 443 -m comment --comment AIUNBLOCK -j AIUNBLOCK_V6
+  delete_all ip6tables -D OUTPUT -p tcp --dport 853 -m comment --comment AIUNBLOCK -j AIUNBLOCK_V6
   delete_all ip6tables -D OUTPUT -m comment --comment AIUNBLOCK -j AIUNBLOCK_V6
 
   delete_all iptables -t nat -D OUTPUT -p tcp --dport 443 -j AIUNBLOCK_OUT
   delete_all iptables -D OUTPUT -p udp --dport 443 -j AIUNBLOCK_QUIC
+  delete_all iptables -D OUTPUT -p tcp --dport 853 -j AIUNBLOCK_DOT
   delete_all iptables -D OUTPUT -p tcp --dport 443 -j AIUNBLOCK_GUARD
   delete_all ip6tables -D OUTPUT -j AIUNBLOCK_V6
 
@@ -64,7 +67,7 @@ remove_firewall_rules() {
     iptables -t nat -F "$chain" 2>/dev/null || true
     iptables -t nat -X "$chain" 2>/dev/null || true
   done
-  for chain in AIUNBLOCK_QUIC AIUNBLOCK_FAIL AIUNBLOCK_GUARD; do
+  for chain in AIUNBLOCK_QUIC AIUNBLOCK_DOT AIUNBLOCK_FAIL AIUNBLOCK_GUARD; do
     iptables -F "$chain" 2>/dev/null || true
     iptables -X "$chain" 2>/dev/null || true
   done
@@ -90,7 +93,7 @@ stop_pid_file "$ROUTER_PID_FILE" "aiunblock-native"
 command -v restore_saved_locales >/dev/null 2>&1 && restore_saved_locales "$MODDIR"
 remove_firewall_rules
 rm -rf "$LOCKDIR"
-rm -f "$ROUTER_PID_FILE" "$MODDIR/.force_refresh" "$MODDIR/.reload"
+rm -f "$ROUTER_PID_FILE" "$MODDIR/.force_refresh" "$MODDIR/.reload" "$MODDIR/.sync_catalog" "$MODDIR/.last_refresh" "$MODDIR/.catalog_status" "$MODDIR/.routes_status"
 rm -rf /data/adb/AIUnblock/logs /data/adb/AIUnblock/diagnostics 2>/dev/null || true
 rm -f /data/adb/AIUnblock/.log_version /data/adb/AIUnblock/.public_log_version /data/adb/AIUnblock/.last_auto_diag 2>/dev/null || true
 rm -rf /sdcard/eCubz/AIUnblock/logs 2>/dev/null || true

@@ -1,7 +1,7 @@
 id=AIUnblock
 name=AI Unblock RU
-version=v3.1.1
-versionCode=311
+version=v3.2.2
+versionCode=322
 author=eCubz (https://t.me/eCubz)
-description=Чистый и надежный обход блокировок ChatGPT, Gemini, Claude, Grok и NotebookLM через нативный роутер. Без рекламоблока и без подмены hosts. Логи: /sdcard/eCubz/AIUnblock/logs • Группа: https://t.me/module_ecubz
+description=Обход блокировок ChatGPT, Gemini, Claude, Grok и NotebookLM через нативный SNI-роутер с HTTP/2 DoH, DoT, per-domain TTL-кэшем, автосинхронизацией DNS/маршрутов с GitHub и быстрым failover. Логи: /sdcard/eCubz/AIUnblock/logs
 updateJson=https://raw.githubusercontent.com/AntikFull/root_moduls/main/AIUnblock/update.json

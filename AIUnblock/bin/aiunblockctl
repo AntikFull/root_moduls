@@ -63,7 +63,7 @@ root_manager_state() {
 }
 
 status() {
-  local hosts_status metamodule alluids
+  local hosts_status metamodule alluids net_if vpn_ifs
   config_reload
   apps_load "$MODDIR"
   hosts_status=$(cat "$MODDIR/.hosts_status" 2>/dev/null)
@@ -81,12 +81,17 @@ status() {
   echo "ABI: $(getprop ro.product.cpu.abi 2>/dev/null)"
   echo "Router: $(router_state)"
   echo "ABI core: $(cat "$MODDIR/.native_abi" 2>/dev/null || echo unknown)"
+  echo "Catalog: $(cat "$MODDIR/.catalog_status" 2>/dev/null || echo "not synced yet")"
+  echo "Routes: $(cat "$MODDIR/.routes_status" 2>/dev/null || echo "built-in")"
+  net_if=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="dev") {print $(i+1); exit}}')
+  vpn_ifs=$(ip -o link show up 2>/dev/null | awk -F': ' '{print $2}' | cut -d@ -f1 | awk '/^(tun|wg|ppp|ipsec)[0-9]/ { printf "%s ", $1 }')
+  echo "Network: ${net_if:-offline} | VPN: ${vpn_ifs:-none}"
   if [ -x "$MODDIR/bin/aiunblock-native" ]; then
     echo "Native: $($MODDIR/bin/aiunblock-native self-test 2>&1 | head -n 1)"
   else
     echo "Native: MISSING"
   fi
-  echo "Config: hosts=$ENABLE_HOSTS_ROUTING adblock=$ENABLE_ADBLOCK locale=$ENABLE_APP_LOCALE fail=$FAIL_MODE"
+  echo "Config: locale=$ENABLE_APP_LOCALE fail=$FAIL_MODE loc=${BLOCKED_LOC:-off} gemini_mode=${GEMINI_APP_MODE:-dnat} block_dot=${BLOCK_DOT:-0}"
   echo "Hosts stage: $hosts_status"
   echo "KernelSU metamodule: $metamodule"
   echo "UID Gemini-SNI: ${GEMINI_SNI_UIDS:-none}"
@@ -101,8 +106,90 @@ status() {
   echo "Logs: $PUBLIC_LOG_DIR"
 }
 
-signal_refresh() { touch "$MODDIR/.force_refresh" 2>/dev/null; echo "Запрошена немедленная перепроверка UID/DNS/gateway."; }
-signal_reload() { touch "$MODDIR/.reload" 2>/dev/null; echo "Запрошена перезагрузка конфигурации и перепроверка."; }
+sync_catalog() {
+  local native="$MODDIR/bin/aiunblock-native" url out err_file err_line ts auth_dns bootstrap ip rc=0 routes_url
+  if [ ! -x "$native" ]; then
+    echo "Ошибка: $native отсутствует или не исполняем" >&2
+    return 1
+  fi
+  url="https://raw.githubusercontent.com/shurshick/SmartDNS_Manager/main/manager/dns-ai/providers.json"
+  auth_dns=""
+  if [ -r "$MODDIR/proxies.conf" ]; then
+    auth_dns=$(sed -n 's/^AUTH_DNS="\(.*\)"$/\1/p' "$MODDIR/proxies.conf" | tail -n 1)
+  fi
+  bootstrap="8.8.8.8 1.1.1.1 77.88.8.8"
+  for ip in $auth_dns; do
+    case " $bootstrap " in *" $ip "*) ;; *) bootstrap="$bootstrap $ip" ;; esac
+  done
+  err_file="$DATA_DIR/.catalog_err.$$"
+  mkdir -p "$DATA_DIR" 2>/dev/null || true
+  out=$(run_timeout_ctl 25 "$native" sync-catalog -url "$url" -out "$MODDIR/smartdns.catalog.conf" \
+    -bootstrap "$bootstrap" -probe-domain gemini.google.com -timeout 6 -verify=true 2>"$err_file")
+  if [ $? -eq 0 ] && [ -s "$MODDIR/smartdns.catalog.conf" ]; then
+    ts=$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || date)
+    printf '%s (%s)\n' "$out" "$ts" > "$MODDIR/.catalog_status" 2>/dev/null
+    chmod 0644 "$MODDIR/.catalog_status" "$MODDIR/smartdns.catalog.conf" 2>/dev/null
+    rm -f "$err_file"
+    echo "Каталог обновлён: $out"
+    rc=0
+  else
+    err_line=$(head -n 1 "$err_file" 2>/dev/null)
+    rm -f "$err_file"
+    echo "Ошибка синхронизации каталога: ${err_line:-unknown}" >&2
+    rc=1
+  fi
+  routes_url="https://raw.githubusercontent.com/AntikFull/root_moduls/main/AIUnblock/sni_routes.conf"
+  err_file="$DATA_DIR/.routes_err.$$"
+  out=$(run_timeout_ctl 15 "$native" sync-routes -url "$routes_url" -out "$MODDIR/sni_routes.synced.conf" \
+    -bootstrap "$bootstrap" -timeout 6 2>"$err_file")
+  if [ $? -eq 0 ] && [ -s "$MODDIR/sni_routes.synced.conf" ]; then
+    ts=$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || date)
+    printf '%s (%s)\n' "$out" "$ts" > "$MODDIR/.routes_status" 2>/dev/null
+    chmod 0644 "$MODDIR/.routes_status" "$MODDIR/sni_routes.synced.conf" 2>/dev/null
+    echo "Маршруты SNI обновлены: $out"
+  else
+    err_line=$(head -n 1 "$err_file" 2>/dev/null)
+    echo "Маршруты SNI: не обновлены (${err_line:-use built-in})"
+  fi
+  rm -f "$err_file"
+  return "${rc:-0}"
+}
+
+run_timeout_ctl() {
+  local secs="$1"; shift
+  if command -v timeout >/dev/null 2>&1; then timeout "$secs" "$@"; else "$@"; fi
+}
+
+wait_for_refresh() {
+  local before="$1" max_wait="${2:-40}" waited=0 current
+  while [ "$waited" -lt "$max_wait" ]; do
+    sleep 1
+    waited=$((waited + 1))
+    current=$(cat "$MODDIR/.last_refresh" 2>/dev/null)
+    if [ -n "$current" ] && [ "$current" != "$before" ]; then
+      echo "Обновление завершено (${waited}с): $current"
+      return 0
+    fi
+  done
+  echo "Предупреждение: supervisor ещё не завершил цикл за ${max_wait}с (проверьте AIUnblock_report.txt позже)."
+  return 1
+}
+
+signal_refresh() {
+  local before
+  before=$(cat "$MODDIR/.last_refresh" 2>/dev/null)
+  touch "$MODDIR/.force_refresh" 2>/dev/null
+  echo "Запрошена немедленная перепроверка UID/DNS/gateway."
+  [ "$1" = "--wait" ] && wait_for_refresh "$before" 40
+}
+
+signal_reload() {
+  local before
+  before=$(cat "$MODDIR/.last_refresh" 2>/dev/null)
+  touch "$MODDIR/.reload" 2>/dev/null
+  echo "Запрошена перезагрузка конфигурации и перепроверка."
+  [ "$1" = "--wait" ] && wait_for_refresh "$before" 40
+}
 
 save_config_and_reload() {
   config_write "$MODDIR/install.conf" || { echo "Ошибка записи install.conf" >&2; return 1; }
@@ -184,7 +271,7 @@ collect_diag() {
   mkdir -p "$tmp" || { echo "Не удалось создать $tmp" >&2; return 1; }
 
   status > "$tmp/status.txt" 2>&1
-  cp -f "$MODDIR/module.prop" "$MODDIR/install.conf" "$MODDIR/apps.list" "$MODDIR/apps.user.list" "$MODDIR/sni_routes.conf" "$MODDIR/smartdns.conf" "$tmp/" 2>/dev/null || true
+  cp -f "$MODDIR/module.prop" "$MODDIR/install.conf" "$MODDIR/apps.list" "$MODDIR/apps.user.list" "$MODDIR/sni_routes.conf" "$MODDIR/sni_routes.synced.conf" "$MODDIR/sni_routes.user.conf" "$MODDIR/direct_only.conf" "$MODDIR/smartdns.conf" "$MODDIR/smartdns.catalog.conf" "$MODDIR/smartdns.user.conf" "$MODDIR/proxies.conf" "$MODDIR/.catalog_status" "$MODDIR/.routes_status" "$MODDIR/.last_refresh" "$tmp/" 2>/dev/null || true
   cp -f "$LOG_DIR"/*.log "$LOG_DIR"/*.log.1 "$tmp/" 2>/dev/null || true
 
   run_capture "$tmp/native_selftest.txt" "$MODDIR/bin/aiunblock-native" self-test
@@ -197,7 +284,11 @@ collect_diag() {
   run_capture "$tmp/ip_route_v6.txt" ip -6 route
   run_capture "$tmp/iptables_save.txt" iptables-save
   run_capture "$tmp/ip6tables_save.txt" ip6tables-save
-  run_capture "$tmp/pm_users.txt" pm list users
+  {
+    echo "# pm list users"
+    pm_users_out=$(pm list users 2>&1 || true)
+    printf '%s\n' "$pm_users_out"
+  } > "$tmp/pm_users.txt" 2>&1 || true
   run_capture "$tmp/mount_hosts.txt" sh -c "mount | grep -E 'hosts|AIUnblock|KSU|magisk|overlay'"
   run_capture "$tmp/processes.txt" ps -A
   if command -v ss >/dev/null 2>&1; then run_capture "$tmp/sockets.txt" ss -lntup; elif command -v netstat >/dev/null 2>&1; then run_capture "$tmp/sockets.txt" netstat -lnt; fi
@@ -257,7 +348,6 @@ test_ai_endpoints() {
       printf '%-10s : %s\n' "[$group]" "Шлюз не выбран / оффлайн"
       continue
     fi
-    loc=$("$native" trace -ip "$ip" -domain gemini.google.com -timeout 4 2>/dev/null | awk -F'loc=' '{print $2}')
     case "$group" in
       gemini) domain="gemini.google.com" ;;
       notebook) domain="notebooklm-pa.googleapis.com" ;;
@@ -265,6 +355,7 @@ test_ai_endpoints() {
       claude) domain="claude.ai" ;;
       grok) domain="grok.com" ;;
     esac
+    loc=$("$native" trace -ip "$ip" -domain "$domain" -timeout 4 2>/dev/null | awk -F'loc=' '{print $2}')
     code=$("$native" tls-probe -ip "$ip" -domain "$domain" -timeout 4 2>/dev/null)
     if [ -n "$code" ] && [ "$code" -ge 200 ] 2>/dev/null && [ "$code" -lt 500 ] 2>/dev/null; then
       printf '%-10s : IP=%-15s HTTP=%-3s ГЕО=%-4s [OK]\n' "[$group]" "$ip" "$code" "${loc:-safe}"
@@ -277,9 +368,10 @@ test_ai_endpoints() {
 help_text() {
   cat <<'TXT'
 aiunblockctl status
+aiunblockctl sync           # скачать и проверить свежие DoH из SmartDNS_Manager (GitHub)
 aiunblockctl test           # проверить доступность, HTTP статус и ГЕО активных шлюзов
-aiunblockctl refresh        # принудительно перепроверить UID/DNS/gateway
-aiunblockctl reload         # перечитать конфиги + refresh
+aiunblockctl refresh [--wait] # принудительно перепроверить UID/DNS/gateway
+aiunblockctl reload [--wait]  # перечитать конфиги + refresh
 aiunblockctl restart        # перезапустить SNI-router
 aiunblockctl hosts off|routing|adblock|full  # reboot для system overlay
 aiunblockctl fail 0|1
@@ -290,9 +382,10 @@ TXT
 
 case "$1" in
   ""|status) status ;;
+  sync) sync_catalog ;;
   test|ping) test_ai_endpoints ;;
-  refresh) signal_refresh ;;
-  reload) signal_reload ;;
+  refresh) signal_refresh "$2" ;;
+  reload) signal_reload "$2" ;;
   restart) restart_router ;;
   hosts) set_hosts_mode "$2" ;;
   fail) set_fail_mode "$2" ;;

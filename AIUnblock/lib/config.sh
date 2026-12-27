@@ -9,12 +9,30 @@ _config_read_raw() {
   sed -n "s/^${key}=//p" "$file" 2>/dev/null | tail -n 1 | tr -d '\r'
 }
 
+_sanitize_blocked_loc() {
+  local raw="$1" out="" part
+  case "$raw" in
+    off|OFF|Off) echo ""; return 0 ;;
+  esac
+  for part in $(printf '%s' "$raw" | tr ',' ' '); do
+    case "$part" in
+      [A-Za-z][A-Za-z])
+        part=$(printf '%s' "$part" | tr 'a-z' 'A-Z')
+        case ",$out," in *",$part,"*) ;; *) out="${out:+$out,}$part" ;; esac
+        ;;
+    esac
+  done
+  echo "$out"
+}
+
 config_load() {
   local file="${1:-$AIUNBLOCK_CONFIG_FILE}" value
 
   ENABLE_APP_LOCALE=0
   FAIL_MODE=0
-  BLOCKED_LOC=RU
+  BLOCKED_LOC="RU,BY"
+  GEMINI_APP_MODE="dnat"
+  BLOCK_DOT=0
 
   value=$(_config_read_raw "$file" ENABLE_APP_LOCALE)
   case "$value" in 0|1) ENABLE_APP_LOCALE="$value" ;; esac
@@ -27,10 +45,24 @@ config_load() {
   esac
 
   value=$(_config_read_raw "$file" BLOCKED_LOC)
+  if [ -n "$value" ]; then
+    case "$value" in
+      off|OFF|Off) BLOCKED_LOC="" ;;
+      *)
+        value=$(_sanitize_blocked_loc "$value")
+        [ -n "$value" ] && BLOCKED_LOC="$value"
+        ;;
+    esac
+  fi
+
+  value=$(_config_read_raw "$file" GEMINI_APP_MODE)
   case "$value" in
-    off|OFF|Off) BLOCKED_LOC="" ;;
-    [A-Za-z][A-Za-z]) BLOCKED_LOC=$(printf '%s' "$value" | tr 'a-z' 'A-Z') ;;
+    dnat|DNAT) GEMINI_APP_MODE="dnat" ;;
+    sni|SNI) GEMINI_APP_MODE="sni" ;;
   esac
+
+  value=$(_config_read_raw "$file" BLOCK_DOT)
+  case "$value" in 0|1) BLOCK_DOT="$value" ;; esac
 }
 
 config_write() {
@@ -55,10 +87,19 @@ config_write() {
     echo "# Рекомендуемое значение: 0."
     echo "FAIL_MODE=${FAIL_MODE:-0}"
     echo ""
-    echo "# Страна, выход через которую считается НЕ обходом блокировки."
+    echo "# Страны, выход через которые считается НЕ обходом блокировки."
     echo "# Проверяется по данным Cloudflare (/cdn-cgi/trace) при выборе gateway."
-    echo "# Двухбуквенный код страны или off, чтобы не проверять. По умолчанию: RU."
-    echo "BLOCKED_LOC=${BLOCKED_LOC:-RU}"
+    echo "# Список двухбуквенных кодов через запятую (например RU,BY) или off. По умолчанию: RU,BY."
+    echo "BLOCKED_LOC=${BLOCKED_LOC:-off}"
+    echo ""
+    echo "# Режим для отдельного приложения Gemini (com.google.android.apps.bard / barx)."
+    echo "# dnat = весь TCP:443 через шлюз (безопаснее, исключает утечку страны на новых доменах)."
+    echo "# sni = только AI-домены через SNI-роутер (direct_only.conf идёт напрямую)."
+    echo "GEMINI_APP_MODE=${GEMINI_APP_MODE:-dnat}"
+    echo ""
+    echo "# Блокировка зашитого DoT (TCP:853) для целевых AI-приложений."
+    echo "# 0 = выключено; 1 = отклонять TCP:853 (не затрагивает сам модуль и VPN)."
+    echo "BLOCK_DOT=${BLOCK_DOT:-0}"
   } > "$tmp" || return 1
   chmod 0644 "$tmp" 2>/dev/null
   mv -f "$tmp" "$file"

@@ -1,3 +1,55 @@
+# Версия v3.2.2
+
+- **Исправлен статус «офлайн / отправка после подключения к интернету» в Gemini на реальном устройстве:**
+  - В `aiunblock-native router` добавлен failover при `EOF`/сбросе/таймауте **до первого байта `ServerHello`** с раздельным cooldown по паре `(домен, IP)` (`markBadDomain`): частичные прокси больше не обрывают запросы на `accounts.google.com`, `oauth2.googleapis.com`, `assistant-s3-pa.googleapis.com` и др.
+  - Порядок кандидатов в роутере изменён на `lastGoodUpstream` -> проверенный групповой gateway -> per-domain SmartDNS -> fallback relays.
+  - В `probe` добавлен флаг `-prefer-domains`: среди шлюзов, прошедших базовые 5 доменов Gemini (`gemini.google.com`, `robinfrontend-pa`, `proactivebackend-pa`, `aisandbox-pa`, `assistant-s3-pa`), побеждает шлюз с максимальным покрытием (`accounts`, `oauth2`, `assistant-pa`, `location`, `geolocation`), затем с минимальным RTT.
+  - `MAX_PROXY_CANDIDATES` увеличен с `8` до `16`, приоритет `proxies.conf` обновлён на шлюзы с полным покрытием (`217.144.190.216`, `109.120.187.249`, `144.31.159.185`, `31.25.239.132`).
+  - В `direct_only.conf` добавлен корневой `clients6.google.com` (не проксируется SmartDNS; поддомены вроде `alkalimakersuite-pa.clients6.google.com` продолжают идти через роутер).
+
+# Версия v3.2.1
+
+- **Исправлено на реальном устройстве (KernelSU / Android 17 / BusyBox 1.36.1.1):**
+  - В `aiunblock-native router` добавлен нативный флаг `-gid 23333` (`syscall.Setgid`) — устранён сбой запуска роутера из-за урезанного BusyBox `setpriv` (`unrecognized option '--egid'`). В `run_with_gid` также добавлена предварительная проверка поддержки `--egid`/`--regid`.
+  - В `isAcceptableHTTPStatus` добавлен признак API для всех `*.googleapis.com` — исправлен ложный отказ `generativelanguage.googleapis.com` на `HTTP 404` при сквозной проверке `router_tls_probe`.
+  - В `parseDNSARecords` / `parseDNSA` отфильтрованы `0.0.0.0`, loopback и multicast IP из DNS-ответов (например `0.0.0.0` от `xbox-dns.ru` для `claude.ai`).
+
+# Версия v3.2.0
+
+- **HTTP/2 DoH и DoT (TLS 853) транспорт в `aiunblock-native`:**
+  - `dohQuery` переведён на `net/http` с `ForceAttemptHTTP2: true` (без внешних зависимостей): разблокированы серверы вроде `dns.malw.link`, отклонявшие HTTP/1.1 с кодом `505`.
+  - Добавлен клиент DoT (`tls://host:port`, RFC 7858) с проверкой TLS-сертификатов.
+  - `sync-catalog` теперь собирает и проверяет как `DOH`, так и `DOT` из `SmartDNS_Manager/providers.json`.
+- **Per-domain SmartDNS TTL-кэш и быстрый failover внутри SNI-роутера:**
+  - Добавлены модули `transport.go` и `smartcache.go`: TTL-кэш (`30с–30м`), Stale-While-Revalidate, negative cache (30с), single-flight дедупликация, параллельный racing и фильтр `isGoogleOriginIp`.
+  - В `handleConn` внедрён быстрый failover (`2.5с` при наличии альтернатив): `lastGoodUpstream` -> per-domain SmartDNS -> групповой gateway -> резервные прокси, с cooldown `3м` для недоступных IP.
+  - Горячая перезагрузка маршрутов, `direct_only.conf` и файлов резолверов при изменении mtime без перезапуска роутера.
+- **Синхронизируемые маршруты и `direct_only.conf`:**
+  - Добавлена команда `sync-routes` и поддержка `sni_routes.synced.conf` / `sni_routes.user.conf`.
+  - Добавлен `direct_only.conf` (из Android `RoutingRules.kt`) для SNI-режима.
+  - Добавлен параметр `GEMINI_APP_MODE=dnat|sni` (по умолчанию `dnat`, чтобы исключить утечку страны на новых/служебных доменах приложения Gemini).
+- **Опциональная блокировка DoT и диагностика сети/VPN:**
+  - Добавлен параметр `BLOCK_DOT=0|1` (цепочка `AIUNBLOCK_DOT` на TCP:853 для целевых UID, исключая GID `23333` и VPN-интерфейсы; симметричная очистка в `uninstall.sh`).
+  - В `status` и `AIUnblock_report.txt` добавлены активный интерфейс сети, статус активного VPN (`tun*`/`wg*`/`ppp*`/`ipsec*`), `GEMINI_APP_MODE` и `BLOCK_DOT`.
+
+# Версия v3.1.2
+
+- **Динамическая синхронизация SmartDNS с GitHub (как в Android-приложении):**
+  - В нативное ядро добавлена команда `sync-catalog`, загружающая актуальный список DoH из `SmartDNS_Manager/providers.json` через `encoding/json` (без регулярок), проверяющая рабочие HTTP/1.1-эндпоинты и ранжирующая их по RTT.
+  - Автоматическое обновление каталога каждые 6 часов в `smartdns.catalog.conf` (приоритет: `smartdns.user.conf` -> `smartdns.catalog.conf` -> `smartdns.conf`).
+  - Кнопка Action и `aiunblockctl sync` сразу подтягивают свежий каталог с GitHub, ждут завершения цикла перепроверки и выводят фактический отчёт `AIUnblock_report.txt` вместо безусловного «Готово».
+- **Исправлена проблема полного отказа выбора шлюза (v3.1.1):**
+  - Из `smartdns.conf` удалён `dns.malw.link` (отдаёт `HTTP 505` на HTTP/1.1); добавлены актуальные HTTP/1.1-совместимые DoH (`cf.dns-ai.ru`, `pereval.portbuddy.tech`, `free.pereval.top`, `dns.magicdns.ru`, `dns.webshiftvpn.ru`, `dns.zapret.moe`, `dns.weavevpn.com`, `xbox-dns.ru`).
+  - В `proxies.conf` заменены недоступные резервные IP и `AUTH_DNS` на живые (`31.25.239.132`, `144.31.159.185`, `217.144.190.216`, `188.68.214.138`; `111.88.96.50`, `111.88.96.51`).
+  - Проверка `AUTH_DNS` (UDP/53) переведена в неблокирующий режим: сбой UDP/53 больше не срывает цикл DoH и выбор шлюзов.
+  - В `aiunblock-native` добавлен фильтр `isGoogleOriginIp` (как в `SmartDnsResolver.kt`): прямые Google IP (`142.251.x.x` и др.) отклоняются и в `resolve`, и в `probe`.
+  - Уточнена проверка HTTP-кода в `probeGateway`: отклоняются `403/429/451/5xx`, кроме `403` с заголовком `Cf-Mitigated: challenge` (Cloudflare JS-challenge на `claude.ai`).
+  - Расширен `BLOCKED_LOC` до списка стран через запятую; значение по умолчанию изменено на `RU,BY`.
+  - При ошибке выбора шлюза удаляется устаревший `gateways/<group>.current`, а `GEMINI_UIDS` синхронизирован с `GEMINI_ROUTER_READY`.
+  - Добавлено логирование ошибок DoH (`resolve-err`) и исправлен SELinux-отказ при сборе `pm_users.txt` в `aiunblockctl diag`.
+  - В `aiunblockctl test` исправлен домен для `trace` (используется домен проверяемого сервиса).
+  - Расширен список `sni_routes.conf` (добавлены недостающие Google AI и NotebookLM домены).
+
 # Версия v3.1.1
 
 - **Критическое исправление стабильности и энергопотребления (0% CPU idle):**

@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -74,6 +76,10 @@ func main() {
 		os.Exit(runDoH(os.Args[2:]))
 	case "resolve":
 		os.Exit(runResolve(os.Args[2:]))
+	case "sync-catalog":
+		os.Exit(runSyncCatalog(os.Args[2:]))
+	case "sync-routes":
+		os.Exit(runSyncRoutes(os.Args[2:]))
 	case "self-test":
 		os.Exit(runSelfTest())
 	case "version", "--version", "-version":
@@ -90,12 +96,14 @@ func main() {
 func usage() {
 	fmt.Fprintf(os.Stderr, `AIUnblock native %s (%s/%s)
 Usage:
-  aiunblock-native router -listen 127.0.0.1:15359 -routes FILE -gateway-dir DIR
+  aiunblock-native router -listen 127.0.0.1:15359 -routes FILE -gateway-dir DIR [-direct-only FILE] [-resolver-files "F1,F2"] [-bootstrap "IP IP"] [-fallback-proxies "IP IP"]
   aiunblock-native tls-probe -ip IPv4 -domain HOST [-timeout 4]
   aiunblock-native probe -candidates "IP IP" -domains "HOST HOST" [-timeout 4] [-max 8]
   aiunblock-native dns -server IPv4 -domain HOST [-timeout 3]
   aiunblock-native doh -resolver https://HOST/path -domain HOST -bootstrap "IP IP" [-timeout 6]
-  aiunblock-native resolve -domain HOST -resolvers "URL URL" -dns "IP IP" -bootstrap "IP IP" [-timeout 6]
+  aiunblock-native resolve -domain HOST -resolvers "URL/TLS ..." -dns "IP IP" -bootstrap "IP IP" [-timeout 6]
+  aiunblock-native sync-catalog -out FILE [-url URL] [-bootstrap "IP IP"] [-probe-domain HOST] [-timeout 6] [-verify=true]
+  aiunblock-native sync-routes -out FILE [-url URL] [-bootstrap "IP IP"] [-timeout 6]
   aiunblock-native self-test
   aiunblock-native version
 `, version, runtime.GOOS, runtime.GOARCH)
@@ -105,8 +113,15 @@ func runRouter(args []string) int {
 	fs := flag.NewFlagSet("router", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	listenAddr := fs.String("listen", "127.0.0.1:15359", "loopback listener")
-	routesPath := fs.String("routes", "", "exact SNI route file")
+	routesPath := fs.String("routes", "", "exact SNI route file(s), comma-separated")
+	directOnlyPath := fs.String("direct-only", "", "optional file with direct-only exact domains")
+	resolverFilesFlag := fs.String("resolver-files", "", "optional comma-separated smartdns config files for per-domain DoH/DoT cache")
+	resolversFlag := fs.String("resolvers", "", "optional space/comma separated DoH/DoT resolver URLs")
+	bootstrapFlag := fs.String("bootstrap", "8.8.8.8 1.1.1.1 77.88.8.8 111.88.96.50 111.88.96.51", "bootstrap DNS IPv4 servers for DoH/DoT hostnames")
+	fallbackFlag := fs.String("fallback-proxies", "", "optional space/comma separated fallback proxy IPv4 list")
+	dnsTimeout := fs.Duration("dns-timeout", 2500*time.Millisecond, "per-domain SmartDNS lookup timeout")
 	gatewayDir := fs.String("gateway-dir", "", "directory with GROUP.current files")
+	gidFlag := fs.Int("gid", 0, "optional process GID to switch into (e.g. 23333 for iptables loop prevention)")
 	helloTimeout := fs.Duration("hello-timeout", 6*time.Second, "ClientHello timeout")
 	dialTimeout := fs.Duration("dial-timeout", 6*time.Second, "upstream dial timeout")
 	maxConn := fs.Int("max-connections", 256, "maximum concurrent proxied connections")
@@ -127,24 +142,44 @@ func runRouter(args []string) int {
 		fmt.Fprintln(os.Stderr, "router: refusing non-loopback listener")
 		return 2
 	}
-	// The router is an idle-most-of-the-time relay. Capping the scheduler keeps the
-	// thread count and RSS low on many-core SoCs; throughput here is bound by the
-	// network, not by CPU.
 	if runtime.NumCPU() > 2 {
 		runtime.GOMAXPROCS(2)
 	}
-	routes, err := loadRoutes(*routesPath)
+	if *gidFlag > 0 {
+		if err := setProcessGID(*gidFlag); err != nil {
+			fmt.Fprintf(os.Stderr, "router: setgid(%d): %v\n", *gidFlag, err)
+			return 1
+		}
+	}
+	routeFiles := strings.Split(*routesPath, ",")
+	resolverFiles := []string{}
+	if strings.TrimSpace(*resolverFilesFlag) != "" {
+		resolverFiles = strings.Split(*resolverFilesFlag, ",")
+	}
+	staticResolvers := []resolverEntry{}
+	for _, r := range splitList(*resolversFlag) {
+		if e, ok := parseResolverSpec(r); ok {
+			staticResolvers = append(staticResolvers, e)
+		}
+	}
+	rt, err := newRouterRuntime(routeFiles, strings.TrimSpace(*directOnlyPath), resolverFiles, staticResolvers)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "router: routes: %v\n", err)
 		return 1
 	}
+	bootstrap := splitList(*bootstrapFlag)
+	fallbacks := splitList(*fallbackFlag)
+	dnsCache := newSmartDNSCache(*dnsTimeout)
+	tracker := newUpstreamTracker()
+
 	ln, err := net.Listen("tcp4", *listenAddr)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "router: listen: %v\n", err)
 		return 1
 	}
 	defer ln.Close()
-	log.Printf("router ready on %s with %d exact domains; native=%s %s/%s", *listenAddr, len(routes), version, runtime.GOOS, runtime.GOARCH)
+	nRoutes, nDirect, nRes := rt.stats()
+	log.Printf("router ready on %s with %d exact domains (%d direct-only, %d resolvers, %d fallbacks); native=%s %s/%s", *listenAddr, nRoutes, nDirect, nRes, len(fallbacks), version, runtime.GOOS, runtime.GOARCH)
 	if *maxConn < 8 {
 		*maxConn = 8
 	}
@@ -163,7 +198,7 @@ func runRouter(args []string) int {
 		case sem <- struct{}{}:
 			go func(conn net.Conn) {
 				defer func() { <-sem }()
-				handleConn(conn, routes, *gatewayDir, *helloTimeout, *dialTimeout)
+				handleConn(conn, rt, dnsCache, tracker, bootstrap, fallbacks, *gatewayDir, *helloTimeout, *dialTimeout)
 			}(c)
 		default:
 			log.Printf("connection limit reached; rejecting %s", c.RemoteAddr())
@@ -244,7 +279,7 @@ func validHostname(s string) bool {
 	return true
 }
 
-func handleConn(conn net.Conn, routes routeTable, gatewayDir string, helloTimeout, dialTimeout time.Duration) {
+func handleConn(conn net.Conn, rt *routerRuntime, dnsCache *smartDNSCache, tracker *upstreamTracker, bootstrap, fallbacks []string, gatewayDir string, helloTimeout, dialTimeout time.Duration) {
 	defer conn.Close()
 	tc, ok := conn.(*net.TCPConn)
 	if !ok {
@@ -261,19 +296,88 @@ func handleConn(conn net.Conn, routes routeTable, gatewayDir string, helloTimeou
 	}
 	_ = conn.SetReadDeadline(time.Time{})
 
-	target := ""
 	routeGroup := ""
+	directOnly := false
+	var resolvers []resolverEntry
 	if sni != "" {
-		routeGroup = routes[strings.ToLower(strings.TrimSuffix(sni, "."))]
+		routeGroup, directOnly, resolvers = rt.lookup(sni)
 	}
-	if routeGroup != "" {
-		gateway, err := readGateway(gatewayDir, routeGroup)
-		if err != nil {
-			// Matched SNI must never silently bypass the configured smart route.
-			log.Printf("matched SNI %q in group %q is fail-closed: %v", sni, routeGroup, err)
+
+	var upstream net.Conn
+	var firstReply []byte
+	if routeGroup != "" && !directOnly {
+		// Candidate order: lastGoodUpstream -> vetted group gateway -> per-domain SmartDNS -> fallback relays.
+		// Putting groupIPs before raw SmartDNS guarantees full-coverage gateways (e.g. MagicDNS)
+		// are tried before partial proxies that drop secondary SNIs with EOF.
+		domKey := strings.ToLower(strings.TrimSuffix(sni, "."))
+		var groupIPs []string
+		if gw, gerr := readGateway(gatewayDir, routeGroup); gerr == nil {
+			groupIPs = []string{gw}
+		}
+		smartIPs := dnsCache.resolve(sni, resolvers, bootstrap)
+		candidates := tracker.orderCandidates(domKey, groupIPs, smartIPs, fallbacks)
+		if len(candidates) == 0 {
+			log.Printf("matched SNI %q in group %q is fail-closed: no upstream candidates", sni, routeGroup)
 			return
 		}
-		target = net.JoinHostPort(gateway, "443")
+		peekPtr := bufPool4k.Get().(*[]byte)
+		defer bufPool4k.Put(peekPtr)
+		peekBuf := *peekPtr
+
+		var lastErr error
+		usedIP := ""
+		attempts := 0
+		for i, cand := range candidates {
+			attempts++
+			hasMore := i < len(candidates)-1
+			to := dialTimeout
+			if hasMore && to > failoverDialTimeout {
+				to = failoverDialTimeout
+			}
+			target := net.JoinHostPort(cand, "443")
+			u, derr := net.DialTimeout("tcp4", target, to)
+			if derr != nil {
+				tracker.markBad(cand)
+				lastErr = derr
+				continue
+			}
+			_ = u.SetWriteDeadline(time.Now().Add(to))
+			if _, werr := u.Write(hello); werr != nil {
+				u.Close()
+				tracker.markBad(cand)
+				lastErr = werr
+				continue
+			}
+			_ = u.SetWriteDeadline(time.Time{})
+			// Wait for the first ServerHello byte before committing to this upstream.
+			// Partial SmartDNS proxies accept TCP+ClientHello then immediately send EOF/RST
+			// for domains outside their whitelist; failing over here keeps Gemini online.
+			_ = u.SetReadDeadline(time.Now().Add(to))
+			n, rerr := u.Read(peekBuf)
+			_ = u.SetReadDeadline(time.Time{})
+			if n <= 0 {
+				u.Close()
+				if rerr == nil {
+					rerr = io.EOF
+				}
+				tracker.markBadDomain(domKey, cand)
+				lastErr = rerr
+				continue
+			}
+			upstream = u
+			firstReply = make([]byte, n)
+			copy(firstReply, peekBuf[:n])
+			usedIP = cand
+			break
+		}
+		if upstream == nil {
+			log.Printf("SNI=%q group=%q all %d upstreams failed: %v", sni, routeGroup, len(candidates), lastErr)
+			return
+		}
+		tracker.markGood(domKey, usedIP)
+		if attempts > 1 {
+			log.Printf("SNI=%q group=%q failover -> %s (after %d failed)", sni, routeGroup, usedIP, attempts-1)
+		}
 	} else {
 		if origErr != nil {
 			log.Printf("unmatched SNI %q: original destination unavailable: %v", sni, origErr)
@@ -282,17 +386,22 @@ func handleConn(conn net.Conn, routes routeTable, gatewayDir string, helloTimeou
 		if original.IP.IsLoopback() {
 			return
 		}
-		target = original.String()
-	}
-
-	upstream, err := net.DialTimeout("tcp4", target, dialTimeout)
-	if err != nil {
-		log.Printf("SNI=%q group=%q target=%s dial: %v", sni, routeGroup, target, err)
-		return
+		u, derr := net.DialTimeout("tcp4", original.String(), dialTimeout)
+		if derr != nil {
+			log.Printf("SNI=%q direct target=%s dial: %v", sni, original.String(), derr)
+			return
+		}
+		if _, err = u.Write(hello); err != nil {
+			u.Close()
+			return
+		}
+		upstream = u
 	}
 	defer upstream.Close()
-	if _, err = upstream.Write(hello); err != nil {
-		return
+	if len(firstReply) > 0 {
+		if _, err = conn.Write(firstReply); err != nil {
+			return
+		}
 	}
 	if u, ok := upstream.(*net.TCPConn); ok {
 		_ = u.SetKeepAlive(true)
@@ -610,10 +719,76 @@ func gatewayLoc(ip, domain string, timeout time.Duration) string {
 	return ""
 }
 
+const (
+	defaultCatalogURL = "https://raw.githubusercontent.com/shurshick/SmartDNS_Manager/main/manager/dns-ai/providers.json"
+)
+
+// isGoogleOriginIp checks standard Google ASN origin prefixes (mirrors Android SmartDnsResolver.kt).
+// When SmartDNS returns one of these, it is a direct unproxied Google IP, not a bypass gateway.
+func isGoogleOriginIp(ip string) bool {
+	s := strings.TrimSpace(ip)
+	return strings.HasPrefix(s, "142.250.") ||
+		strings.HasPrefix(s, "142.251.") ||
+		strings.HasPrefix(s, "172.217.") ||
+		strings.HasPrefix(s, "216.58.") ||
+		strings.HasPrefix(s, "74.125.") ||
+		strings.HasPrefix(s, "173.194.") ||
+		strings.HasPrefix(s, "209.85.") ||
+		strings.HasPrefix(s, "108.177.") ||
+		strings.HasPrefix(s, "64.233.") ||
+		strings.HasPrefix(s, "66.249.") ||
+		strings.HasPrefix(s, "216.239.")
+}
+
+func isGoogleDomain(domain string) bool {
+	d := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(domain), "."))
+	return d == "google.com" || strings.HasSuffix(d, ".google.com") ||
+		d == "googleapis.com" || strings.HasSuffix(d, ".googleapis.com") ||
+		d == "gstatic.com" || strings.HasSuffix(d, ".gstatic.com") ||
+		d == "google" || strings.HasSuffix(d, ".google") ||
+		d == "goog" || strings.HasSuffix(d, ".goog") ||
+		d == "withgoogle.com" || strings.HasSuffix(d, ".withgoogle.com") ||
+		d == "deepmind.com" || strings.HasSuffix(d, ".deepmind.com") ||
+		d == "ai.google.dev"
+}
+
+func isBlockedLoc(loc, rejectSpec string) bool {
+	loc = strings.ToUpper(strings.TrimSpace(loc))
+	if loc == "" || rejectSpec == "" {
+		return false
+	}
+	for _, r := range splitList(rejectSpec) {
+		r = strings.ToUpper(strings.TrimSpace(r))
+		if r == "" || r == "OFF" {
+			continue
+		}
+		if loc == r {
+			return true
+		}
+	}
+	return false
+}
+
+func isAcceptableHTTPStatus(domain string, code int, cfMitigated string) bool {
+	if code >= 200 && code < 400 {
+		return true
+	}
+	d := strings.ToLower(strings.TrimSpace(domain))
+	isAPI := strings.Contains(d, "-pa.") || strings.HasPrefix(d, "api.") || strings.HasSuffix(d, ".googleapis.com")
+	if isAPI && (code == 401 || code == 404) {
+		return true
+	}
+	// Cloudflare bot challenge (e.g. claude.ai) returns 403 with Cf-Mitigated: challenge
+	// even on working EU proxies; geo filtering is handled separately by /cdn-cgi/trace.
+	if code == 403 && strings.EqualFold(strings.TrimSpace(cfMitigated), "challenge") {
+		return true
+	}
+	return false
+}
+
 // probeGateway is the single definition of "this gateway works for this domain":
-// TLS handshake with the real SNI plus an HTTP response with a sane status code.
-// Both the single-shot tls-probe and the batched probe must use it, otherwise the
-// batched path would silently accept gateways that only complete a handshake.
+// TLS handshake with the real SNI plus an HTTP response with an acceptable status code.
+// Rejects 403 geo-blocks (except Cloudflare JS challenges), 429, 451 and 5xx.
 func probeGateway(ip, domain string, timeout time.Duration) (int, error) {
 	c, err := tlsDialIP(ip, domain, timeout)
 	if err != nil {
@@ -637,7 +812,24 @@ func probeGateway(ip, domain string, timeout time.Duration) (int, error) {
 	if err != nil {
 		return 0, errors.New("malformed HTTP status code")
 	}
-	if code < 200 || code >= 500 {
+	cfMitigated := ""
+	for i := 0; i < 64; i++ {
+		h, herr := br.ReadString('\n')
+		if herr != nil {
+			break
+		}
+		h = strings.TrimRight(h, "\r\n")
+		if h == "" {
+			break
+		}
+		if idx := strings.IndexByte(h, ':'); idx > 0 {
+			name := strings.ToLower(strings.TrimSpace(h[:idx]))
+			if name == "cf-mitigated" {
+				cfMitigated = strings.TrimSpace(h[idx+1:])
+			}
+		}
+	}
+	if !isAcceptableHTTPStatus(domain, code, cfMitigated) {
 		return code, fmt.Errorf("unexpected HTTP status %d", code)
 	}
 	return code, nil
@@ -727,6 +919,7 @@ func runProbe(args []string) int {
 	fs.SetOutput(os.Stderr)
 	candidates := fs.String("candidates", "", "space/comma separated IPv4 gateways, in priority order")
 	domains := fs.String("domains", "", "space/comma separated domains that must all pass")
+	preferDomains := fs.String("prefer-domains", "", "optional bonus domains used to rank passing gateways by coverage")
 	secs := fs.Int("timeout", 4, "per-probe timeout seconds")
 	max := fs.Int("max", 8, "maximum candidates to try")
 	rejectLoc := fs.String("reject-loc", "", "reject a gateway whose Cloudflare exit country equals this (e.g. RU)")
@@ -767,13 +960,14 @@ func runProbe(args []string) int {
 
 	valid := make([]string, 0, len(ips))
 	seen := map[string]bool{}
+	filterGoogle := isGoogleDomain(hosts[0])
 	for _, raw := range ips {
 		ip := net.ParseIP(raw)
 		if ip == nil || ip.To4() == nil {
 			continue
 		}
 		s := ip.To4().String()
-		if seen[s] || realServer[s] {
+		if seen[s] || realServer[s] || (filterGoogle && isGoogleOriginIp(s)) {
 			continue
 		}
 		seen[s] = true
@@ -787,11 +981,13 @@ func runProbe(args []string) int {
 	}
 
 	type probeResult struct {
-		ip   string
-		loc  string
-		rtt  time.Duration
-		good bool
+		ip    string
+		loc   string
+		rtt   time.Duration
+		score int
+		good  bool
 	}
+	prefer := splitList(*preferDomains)
 	res := make([]probeResult, len(valid))
 	done := make(chan int, len(valid))
 	for i, ip := range valid {
@@ -803,17 +999,28 @@ func runProbe(args []string) int {
 					return
 				}
 			}
-			// Для Smart DNS: если Cloudflare trace вернул явный запрещенный регион (например RU), отклоняем.
+			// Для Smart DNS: если Cloudflare trace вернул явный запрещенный регион (например RU/BY), отклоняем.
 			// Если домен не Cloudflare (например Google/Gemini), loc будет пустым — это норма.
 			if *rejectLoc != "" {
-				if loc := gatewayLoc(gateway, hosts[0], timeout); loc != "" && loc == strings.ToUpper(*rejectLoc) {
+				if loc := gatewayLoc(gateway, hosts[0], timeout); isBlockedLoc(loc, *rejectLoc) {
 					return
 				}
 			}
+			rtt := time.Since(start)
+			score := 0
+			for _, ph := range prefer {
+				if !validHostname(strings.ToLower(ph)) {
+					continue
+				}
+				if _, err := probeGateway(gateway, ph, timeout); err == nil {
+					score++
+				}
+			}
 			res[idx] = probeResult{
-				ip:   gateway,
-				rtt:  time.Since(start),
-				good: true,
+				ip:    gateway,
+				rtt:   rtt,
+				score: score,
+				good:  true,
 			}
 		}(i, ip)
 	}
@@ -821,11 +1028,11 @@ func runProbe(args []string) int {
 		<-done
 	}
 
-	// Выбираем шлюз с наименьшей задержкой (минимальным RTT) среди прошедших проверку ГЕО
+	// Сначала выбираем шлюз с максимальным покрытием bonus-доменов, затем с минимальным RTT.
 	var best *probeResult
 	for i := range res {
 		if res[i].good {
-			if best == nil || res[i].rtt < best.rtt {
+			if best == nil || res[i].score > best.score || (res[i].score == best.score && res[i].rtt < best.rtt) {
 				best = &res[i]
 			}
 		}
@@ -860,51 +1067,82 @@ func runResolve(args []string) int {
 	}
 	timeout := time.Duration(*secs) * time.Second
 	bootstrapServers := splitList(*bootstrap)
-	urls := splitList(*resolvers)
+	entries := make([]resolverEntry, 0, 16)
+	for _, raw := range splitList(*resolvers) {
+		if e, ok := parseResolverSpec(raw); ok {
+			entries = append(entries, e)
+		}
+	}
 
 	type result struct {
 		ips    []string
 		source string
+		err    error
 	}
-	results := make([]result, len(urls))
-	done := make(chan struct{}, len(urls))
-	for i, raw := range urls {
-		go func(idx int, resolver string) {
+	results := make([]result, len(entries))
+	done := make(chan struct{}, len(entries))
+	for i, entry := range entries {
+		go func(idx int, e resolverEntry) {
 			defer func() { done <- struct{}{} }()
-			ips, err := dohQuery(resolver, *domain, bootstrapServers, timeout)
+			recs, _, err := queryResolverRecords(e, *domain, bootstrapServers, timeout)
 			if err != nil {
+				results[idx] = result{source: e.String(), err: err}
 				return
 			}
-			results[idx] = result{ips: ips, source: resolver}
-		}(i, raw)
+			ips := make([]string, 0, len(recs))
+			for _, rec := range recs {
+				ips = append(ips, rec.IP)
+			}
+			results[idx] = result{ips: ips, source: e.String()}
+		}(i, entry)
 	}
-	for range urls {
+	for range entries {
 		<-done
 	}
 
+	filterGoogle := isGoogleDomain(*domain)
 	printed := map[string]bool{}
 	found := false
 	for _, r := range results {
+		if r.err != nil {
+			fmt.Fprintf(os.Stderr, "resolve-err: %s: %v\n", r.source, r.err)
+			continue
+		}
+		kept := 0
+		skippedOrigin := 0
 		for _, ip := range r.ips {
+			if filterGoogle && isGoogleOriginIp(ip) {
+				skippedOrigin++
+				continue
+			}
 			if printed[ip] {
+				kept++
 				continue
 			}
 			printed[ip] = true
 			found = true
+			kept++
 			fmt.Printf("%s\t%s\n", ip, r.source)
+		}
+		if kept == 0 && skippedOrigin > 0 {
+			fmt.Fprintf(os.Stderr, "resolve-err: %s: returned only Google origin IP (%d)\n", r.source, skippedOrigin)
 		}
 	}
 	if found {
 		return 0
 	}
 
-	// DoH is optional: fall back to the configured plain DNS servers.
+	// DoH failed or returned only unproxied Google origin IPs: fall back to plain DNS servers.
 	for _, server := range splitList(*plain) {
 		ips, err := dnsQueryA(server, *domain, timeout/2)
 		if err != nil {
+			fmt.Fprintf(os.Stderr, "resolve-err: dns:%s: %v\n", server, err)
 			continue
 		}
 		for _, ip := range ips {
+			if filterGoogle && isGoogleOriginIp(ip) {
+				continue
+			}
 			if printed[ip] {
 				continue
 			}
@@ -1037,7 +1275,10 @@ func parseDNSA(b []byte, id uint16) ([]string, error) {
 			return nil, errors.New("bad DNS rdata")
 		}
 		if typ == 1 && class == 1 && rdlen == 4 {
-			out = append(out, net.IPv4(b[p], b[p+1], b[p+2], b[p+3]).String())
+			ip := net.IPv4(b[p], b[p+1], b[p+2], b[p+3])
+			if !ip.IsUnspecified() && !ip.IsLoopback() && !ip.IsMulticast() {
+				out = append(out, ip.String())
+			}
 		}
 		p += rdlen
 	}
@@ -1215,83 +1456,467 @@ func readHTTPResponse(r *bufio.Reader, limit int64) (int, []byte, error) {
 	}
 }
 
-func dohQuery(resolver, domain string, bootstrapServers []string, timeout time.Duration) ([]string, error) {
-	u, err := url.Parse(resolver)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
-		return nil, errors.New("invalid DoH URL")
+type catalogJSON struct {
+	Providers []catalogProvider `json:"providers"`
+}
+
+type catalogProvider struct {
+	ID        string            `json:"id"`
+	Name      string            `json:"name"`
+	Enabled   *bool             `json:"enabled"`
+	Endpoints []catalogEndpoint `json:"endpoints"`
+}
+
+type catalogEndpoint struct {
+	Protocol         string   `json:"protocol"`
+	URL              string   `json:"url"`
+	Status           string   `json:"status"`
+	Reachability     string   `json:"reachability"`
+	LocalTransportOK bool     `json:"local_transport_ok"`
+	Services         []string `json:"services"`
+}
+
+// parseCatalogJSON parses SmartDNS_Manager providers.json using the same rules as
+// Android DnsSettings.kt, keeping verified/confirmed HTTPS DoH and TLS DoT endpoints.
+func parseCatalogJSON(raw []byte) ([]resolverEntry, int, error) {
+	var root catalogJSON
+	if err := json.Unmarshal(raw, &root); err != nil {
+		return nil, 0, err
 	}
-	if len(bootstrapServers) == 0 {
-		return nil, errors.New("no bootstrap DNS servers")
+	seen := map[string]bool{}
+	confirmed := make([]resolverEntry, 0, 24)
+	experimental := make([]resolverEntry, 0, 24)
+	totalProviders := 0
+	for _, p := range root.Providers {
+		if p.Enabled != nil && !*p.Enabled {
+			continue
+		}
+		if strings.TrimSpace(p.ID) == "" || strings.TrimSpace(p.Name) == "" {
+			continue
+		}
+		totalProviders++
+		for _, ep := range p.Endpoints {
+			status := strings.ToLower(strings.TrimSpace(ep.Status))
+			reach := strings.ToLower(strings.TrimSpace(ep.Reachability))
+			if status == "retired" || status == "unavailable" || reach == "unreachable" {
+				continue
+			}
+			isConfirmed := status == "confirmed"
+			isVerifiedExp := status == "experimental" && ep.LocalTransportOK && len(ep.Services) > 0
+			if !isConfirmed && !isVerifiedExp {
+				continue
+			}
+			proto := strings.ToLower(strings.TrimSpace(ep.Protocol))
+			rawURL := strings.TrimSpace(ep.URL)
+			var entry resolverEntry
+			var ok bool
+			switch proto {
+			case "doh":
+				entry, ok = parseResolverSpec(rawURL)
+				if !ok || entry.Proto != "doh" {
+					continue
+				}
+			case "dot":
+				val := rawURL
+				if !strings.HasPrefix(strings.ToLower(val), "tls://") {
+					val = "tls://" + val
+				}
+				entry, ok = parseResolverSpec(val)
+				if !ok || entry.Proto != "dot" {
+					continue
+				}
+			default:
+				continue
+			}
+			key := strings.ToLower(entry.String())
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if isConfirmed {
+				confirmed = append(confirmed, entry)
+			} else {
+				experimental = append(experimental, entry)
+			}
+		}
 	}
-	resolverIPs, err := resolveViaBootstrap(u.Hostname(), bootstrapServers, timeout/2)
-	if err != nil {
-		return nil, err
-	}
-	qid := randomID()
-	q, err := dnsPacket(domain, qid)
-	if err != nil {
-		return nil, err
-	}
-	port := u.Port()
-	if port == "" {
-		port = "443"
-	}
+	return append(confirmed, experimental...), totalProviders, nil
+}
+
+func httpGetHTTPS(rawURL string, bootstrapServers []string, timeout time.Duration, maxBytes int64) ([]byte, error) {
+	current := rawURL
 	roots, err := androidRootPool()
 	if err != nil {
 		return nil, err
 	}
-	var last error = errors.New("no DoH resolver answered")
-	for _, rip := range resolverIPs {
-		d := net.Dialer{Timeout: timeout}
-		raw, e := d.Dial("tcp4", net.JoinHostPort(rip, port))
-		if e != nil {
-			last = e
-			continue
+	for hop := 0; hop < 4; hop++ {
+		u, err := url.Parse(current)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+			return nil, errors.New("invalid HTTPS URL")
 		}
-		// ALPN http/1.1 для гарантированной совместимости с DoH-резолверами
-		tc := tls.Client(raw, &tls.Config{
-			ServerName: u.Hostname(),
-			RootCAs:    roots,
-			MinVersion: tls.VersionTLS12,
-			NextProtos: []string{"http/1.1"},
-		})
-		_ = tc.SetDeadline(time.Now().Add(timeout))
-		if e = tc.Handshake(); e != nil {
-			raw.Close()
-			last = e
-			continue
+		ips, err := resolveViaBootstrap(u.Hostname(), bootstrapServers, timeout/2)
+		if err != nil {
+			return nil, fmt.Errorf("bootstrap %s: %w", u.Hostname(), err)
 		}
-		path := u.RequestURI()
-		if path == "" {
-			path = "/dns-query"
+		port := u.Port()
+		if port == "" {
+			port = "443"
 		}
-		req := fmt.Sprintf("POST %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: AIUnblock/%s\r\nAccept: application/dns-message\r\nContent-Type: application/dns-message\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", path, u.Host, version, len(q))
-		if _, e = io.WriteString(tc, req); e == nil {
-			_, e = tc.Write(q)
-		}
-		if e != nil {
+		var (
+			lastErr  error
+			status   int
+			body     []byte
+			location string
+		)
+		for _, ip := range ips {
+			d := net.Dialer{Timeout: timeout}
+			raw, e := d.Dial("tcp4", net.JoinHostPort(ip, port))
+			if e != nil {
+				lastErr = e
+				continue
+			}
+			tc := tls.Client(raw, &tls.Config{
+				ServerName: u.Hostname(),
+				RootCAs:    roots,
+				MinVersion: tls.VersionTLS12,
+				NextProtos: []string{"http/1.1"},
+			})
+			_ = tc.SetDeadline(time.Now().Add(timeout))
+			if e = tc.Handshake(); e != nil {
+				raw.Close()
+				lastErr = e
+				continue
+			}
+			reqPath := u.RequestURI()
+			if reqPath == "" {
+				reqPath = "/"
+			}
+			req := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: AIUnblock/%s\r\nAccept: application/json\r\nConnection: close\r\n\r\n", reqPath, u.Host, version)
+			if _, e = io.WriteString(tc, req); e != nil {
+				tc.Close()
+				lastErr = e
+				continue
+			}
+			br := bufio.NewReader(tc)
+			status, location, body, e = readHTTPResponseWithLocation(br, maxBytes)
 			tc.Close()
-			last = e
+			if e != nil {
+				lastErr = e
+				continue
+			}
+			lastErr = nil
+			break
+		}
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		if status >= 300 && status < 400 && location != "" {
+			nextURL, rerr := u.Parse(location)
+			if rerr != nil || nextURL.Scheme != "https" {
+				return nil, fmt.Errorf("invalid redirect %q", location)
+			}
+			current = nextURL.String()
 			continue
 		}
-		status, body, e := readHTTPResponse(bufio.NewReader(tc), 65536)
-		tc.Close()
-		if e != nil {
-			last = e
-			continue
+		if status != 200 {
+			return nil, fmt.Errorf("HTTP %d", status)
 		}
-		if status < 200 || status >= 300 {
-			last = fmt.Errorf("DoH HTTP %d", status)
-			continue
-		}
-		ips, e := parseDNSA(body, qid)
-		if e != nil {
-			last = e
-			continue
-		}
-		return ips, nil
+		return body, nil
 	}
-	return nil, last
+	return nil, errors.New("too many redirects")
+}
+
+func readHTTPResponseWithLocation(r *bufio.Reader, limit int64) (int, string, []byte, error) {
+	line, err := r.ReadString('\n')
+	if err != nil {
+		return 0, "", nil, err
+	}
+	parts := strings.Fields(line)
+	if len(parts) < 2 || !strings.HasPrefix(parts[0], "HTTP/") {
+		return 0, "", nil, errors.New("malformed HTTP status line")
+	}
+	status, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return 0, "", nil, errors.New("malformed HTTP status code")
+	}
+	contentLength := int64(-1)
+	chunked := false
+	location := ""
+	for headers := 0; ; headers++ {
+		if headers > 100 {
+			return 0, "", nil, errors.New("too many HTTP headers")
+		}
+		h, err := r.ReadString('\n')
+		if err != nil {
+			return 0, "", nil, err
+		}
+		h = strings.TrimRight(h, "\r\n")
+		if h == "" {
+			break
+		}
+		idx := strings.IndexByte(h, ':')
+		if idx < 0 {
+			continue
+		}
+		name := strings.ToLower(strings.TrimSpace(h[:idx]))
+		value := strings.TrimSpace(h[idx+1:])
+		switch name {
+		case "content-length":
+			n, e := strconv.ParseInt(value, 10, 64)
+			if e != nil || n < 0 {
+				return 0, "", nil, errors.New("bad Content-Length")
+			}
+			contentLength = n
+		case "transfer-encoding":
+			if strings.Contains(strings.ToLower(value), "chunked") {
+				chunked = true
+			}
+		case "location":
+			location = value
+		}
+	}
+	if status >= 300 && status < 400 && location != "" {
+		return status, location, nil, nil
+	}
+	switch {
+	case chunked:
+		var body []byte
+		for {
+			sizeLine, err := r.ReadString('\n')
+			if err != nil {
+				return 0, "", nil, err
+			}
+			sizeLine = strings.TrimRight(sizeLine, "\r\n")
+			if i := strings.IndexByte(sizeLine, ';'); i >= 0 {
+				sizeLine = sizeLine[:i]
+			}
+			size, err := strconv.ParseInt(strings.TrimSpace(sizeLine), 16, 64)
+			if err != nil || size < 0 {
+				return 0, "", nil, errors.New("bad chunk size")
+			}
+			if size == 0 {
+				return status, location, body, nil
+			}
+			if int64(len(body))+size > limit {
+				return 0, "", nil, errors.New("HTTP body exceeds limit")
+			}
+			chunk := make([]byte, size)
+			if _, err = io.ReadFull(r, chunk); err != nil {
+				return 0, "", nil, err
+			}
+			body = append(body, chunk...)
+			if _, err = r.Discard(2); err != nil {
+				return 0, "", nil, err
+			}
+		}
+	case contentLength >= 0:
+		if contentLength > limit {
+			return 0, "", nil, errors.New("HTTP body exceeds limit")
+		}
+		body := make([]byte, contentLength)
+		if _, err = io.ReadFull(r, body); err != nil {
+			return 0, "", nil, err
+		}
+		return status, location, body, nil
+	default:
+		body, err := io.ReadAll(io.LimitReader(r, limit))
+		if err != nil {
+			return 0, "", nil, err
+		}
+		return status, location, body, nil
+	}
+}
+
+func runSyncCatalog(args []string) int {
+	fs := flag.NewFlagSet("sync-catalog", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	catalogURL := fs.String("url", defaultCatalogURL, "SmartDNS_Manager providers.json URL")
+	outPath := fs.String("out", "", "output smartdns.catalog.conf path")
+	bootstrap := fs.String("bootstrap", "8.8.8.8 1.1.1.1 77.88.8.8 111.88.96.50 111.88.96.51", "bootstrap DNS IPv4 servers for GitHub/DoH/DoT hostnames")
+	probeDomain := fs.String("probe-domain", "gemini.google.com", "domain used to verify DoH/DoT endpoints")
+	secs := fs.Int("timeout", 6, "per-request timeout seconds")
+	verify := fs.Bool("verify", true, "verify each DoH/DoT endpoint works")
+	if fs.Parse(args) != nil {
+		return 2
+	}
+	if *outPath == "" {
+		fmt.Fprintln(os.Stderr, "sync-catalog: -out is required")
+		return 2
+	}
+	if *secs < 1 || *secs > 30 {
+		return 2
+	}
+	timeout := time.Duration(*secs) * time.Second
+	bootstrapServers := splitList(*bootstrap)
+
+	body, err := httpGetHTTPS(*catalogURL, bootstrapServers, timeout, 1024*1024)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "sync-catalog: fetch failed: %v\n", err)
+		return 1
+	}
+	candidates, totalProviders, err := parseCatalogJSON(body)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "sync-catalog: JSON parse failed: %v\n", err)
+		return 1
+	}
+	if len(candidates) == 0 {
+		fmt.Fprintln(os.Stderr, "sync-catalog: catalog contains no valid DoH/DoT endpoints")
+		return 1
+	}
+
+	selected := candidates
+	workingCount := 0
+	if *verify {
+		type checkRes struct {
+			entry resolverEntry
+			rtt   time.Duration
+			ok    bool
+		}
+		results := make([]checkRes, len(candidates))
+		done := make(chan struct{}, len(candidates))
+		filterGoogle := isGoogleDomain(*probeDomain)
+		for i, e := range candidates {
+			go func(idx int, entry resolverEntry) {
+				defer func() { done <- struct{}{} }()
+				start := time.Now()
+				recs, _, qerr := queryResolverRecords(entry, *probeDomain, bootstrapServers, timeout)
+				if qerr != nil || len(recs) == 0 {
+					return
+				}
+				if filterGoogle {
+					hasProxy := false
+					for _, rec := range recs {
+						if !isGoogleOriginIp(rec.IP) {
+							hasProxy = true
+							break
+						}
+					}
+					if !hasProxy {
+						return
+					}
+				}
+				results[idx] = checkRes{entry: entry, rtt: time.Since(start), ok: true}
+			}(i, e)
+		}
+		for range candidates {
+			<-done
+		}
+		working := make([]checkRes, 0, len(candidates))
+		for _, r := range results {
+			if r.ok {
+				working = append(working, r)
+			}
+		}
+		sort.Slice(working, func(i, j int) bool { return working[i].rtt < working[j].rtt })
+		if len(working) > 0 {
+			workingCount = len(working)
+			selected = make([]resolverEntry, 0, len(working))
+			for _, w := range working {
+				selected = append(selected, w.entry)
+			}
+		}
+	}
+
+	dohCount := 0
+	dotCount := 0
+	var sb strings.Builder
+	sb.WriteString("# AI Unblock RU - auto-synced SmartDNS_Manager catalog (HTTP/2 DoH + DoT)\n")
+	sb.WriteString(fmt.Sprintf("# updated=%s providers=%d candidates=%d verified=%d\n", time.Now().UTC().Format(time.RFC3339), totalProviders, len(candidates), workingCount))
+	for _, e := range selected {
+		if e.Proto == "dot" {
+			dotCount++
+			sb.WriteString("DOT ")
+			sb.WriteString(e.Target)
+		} else {
+			dohCount++
+			sb.WriteString("DOH ")
+			sb.WriteString(e.Target)
+		}
+		sb.WriteByte('\n')
+	}
+
+	tmpPath := fmt.Sprintf("%s.tmp.%d", *outPath, os.Getpid())
+	if err := os.WriteFile(tmpPath, []byte(sb.String()), 0644); err != nil {
+		fmt.Fprintf(os.Stderr, "sync-catalog: write failed: %v\n", err)
+		return 1
+	}
+	if err := os.Rename(tmpPath, *outPath); err != nil {
+		_ = os.Remove(tmpPath)
+		fmt.Fprintf(os.Stderr, "sync-catalog: rename failed: %v\n", err)
+		return 1
+	}
+	fmt.Printf("SYNC_OK providers=%d doh=%d dot=%d verified=%d saved=%d\n", totalProviders, dohCount, dotCount, workingCount, len(selected))
+	return 0
+}
+
+const defaultRoutesURL = "https://raw.githubusercontent.com/AntikFull/root_moduls/main/AIUnblock/sni_routes.conf"
+
+func runSyncRoutes(args []string) int {
+	fs := flag.NewFlagSet("sync-routes", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	routesURL := fs.String("url", defaultRoutesURL, "remote sni_routes.conf URL")
+	outPath := fs.String("out", "", "output sni_routes.synced.conf path")
+	bootstrap := fs.String("bootstrap", "8.8.8.8 1.1.1.1 77.88.8.8 111.88.96.50 111.88.96.51", "bootstrap DNS IPv4 servers")
+	secs := fs.Int("timeout", 6, "request timeout seconds")
+	if fs.Parse(args) != nil {
+		return 2
+	}
+	if *outPath == "" {
+		fmt.Fprintln(os.Stderr, "sync-routes: -out is required")
+		return 2
+	}
+	if *secs < 1 || *secs > 30 {
+		return 2
+	}
+	body, err := httpGetHTTPS(*routesURL, splitList(*bootstrap), time.Duration(*secs)*time.Second, 256*1024)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "sync-routes: fetch failed: %v\n", err)
+		return 1
+	}
+	var sb strings.Builder
+	seen := map[string]bool{}
+	count := 0
+	scanner := bufio.NewScanner(bytes.NewReader(body))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			continue
+		}
+		group := strings.ToLower(fields[0])
+		domain := strings.ToLower(strings.TrimSuffix(fields[1], "."))
+		if !validToken(group) || !validHostname(domain) || seen[domain] {
+			continue
+		}
+		seen[domain] = true
+		sb.WriteString(group)
+		sb.WriteByte(' ')
+		sb.WriteString(domain)
+		sb.WriteByte('\n')
+		count++
+		if count >= maxRoutes {
+			break
+		}
+	}
+	if count == 0 {
+		fmt.Fprintln(os.Stderr, "sync-routes: no valid route entries received")
+		return 1
+	}
+	tmpPath := fmt.Sprintf("%s.tmp.%d", *outPath, os.Getpid())
+	if err := os.WriteFile(tmpPath, []byte(sb.String()), 0644); err != nil {
+		fmt.Fprintf(os.Stderr, "sync-routes: write failed: %v\n", err)
+		return 1
+	}
+	if err := os.Rename(tmpPath, *outPath); err != nil {
+		_ = os.Remove(tmpPath)
+		fmt.Fprintf(os.Stderr, "sync-routes: rename failed: %v\n", err)
+		return 1
+	}
+	fmt.Printf("ROUTES_OK count=%d\n", count)
+	return 0
 }
 
 func runDoH(args []string) int {
@@ -1391,6 +2016,14 @@ func runSelfTest() int {
 	}
 	if _, _, herr := readHTTPResponse(bufio.NewReader(strings.NewReader("HTTP/1.1 200 OK\r\nContent-Length: 999999\r\n\r\nx")), 1024); herr == nil {
 		fmt.Fprintln(os.Stderr, "HTTP reader self-test failed: oversized body accepted")
+		return 1
+	}
+	if !isGoogleOriginIp("142.251.154.2") || isGoogleOriginIp("144.31.159.185") {
+		fmt.Fprintln(os.Stderr, "Google origin filter self-test failed")
+		return 1
+	}
+	if !isAcceptableHTTPStatus("gemini.google.com", 302, "") || isAcceptableHTTPStatus("gemini.google.com", 403, "") || !isAcceptableHTTPStatus("claude.ai", 403, "challenge") {
+		fmt.Fprintln(os.Stderr, "HTTP status filter self-test failed")
 		return 1
 	}
 	fmt.Printf("OK AIUnblock native=%s GOOS=%s GOARCH=%s ptr=%d\n", version, runtime.GOOS, runtime.GOARCH, unsafe.Sizeof(uintptr(0))*8)
