@@ -1,0 +1,15 @@
+# NAME=SPLIT_SAFE
+# DESC=Без фейков: чистый multidisorder (TLS) и udplen (QUIC)
+--filter-tcp={TCP_PORTS}
+--filter-l7=tls,http
+--out-range=-d10
+--payload=tls_client_hello
+--lua-desync=multidisorder:pos=1,sniext+1,midsld,endhost-1
+--payload=http_req
+--lua-desync=multidisorder:pos=1,midsld
+--new
+--filter-udp=443
+--filter-l7=quic
+--out-range=<n2
+--payload=quic_initial
+--lua-desync=udplen:increment=32:min=1100:max=1350

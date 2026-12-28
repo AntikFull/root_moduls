@@ -1,0 +1,17 @@
+# NAME=SIMPLE_ALT4
+# DESC=Базовая ALT4: tcp_seq=-10000/tcp_ack=-66000 + multisplit + QUIC
+--filter-tcp={TCP_PORTS}
+--filter-l7=tls,http
+--out-range=-d10
+--payload=tls_client_hello
+--lua-desync=fake:blob=zero_256:repeats=6:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:tcp_ts_up
+--lua-desync=multisplit:pos=1,midsld:seqovl=1
+--payload=http_req
+--lua-desync=fake:blob=fake_default_http:repeats=2:tcp_ack=-66000
+--lua-desync=multisplit:pos=1,midsld
+--new
+--filter-udp=443
+--filter-l7=quic
+--out-range=<n2
+--payload=quic_initial
+--lua-desync=fake:blob=quic_google:repeats=6

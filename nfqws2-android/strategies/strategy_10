@@ -1,0 +1,16 @@
+# NAME=CLOUDFLARE_EXTSPLIT
+# DESC=Cloudflare/ECH: multisplit по sniext+midsld + fake + QUIC
+--filter-tcp={TCP_PORTS}
+--filter-l7=tls,http
+--out-range=-d10
+--payload=tls_client_hello
+--lua-desync=fake:blob=tls_iana:repeats=4:tcp_ack=-66000:tcp_ts_up:tls_mod=rnd,dupsid
+--lua-desync=tls_ext_split:split_ext=1:seqovl=3:seqovl_pattern=0x1603030000
+--payload=http_req
+--lua-desync=multisplit:pos=1,midsld
+--new
+--filter-udp=443
+--filter-l7=quic
+--out-range=<n2
+--payload=quic_initial
+--lua-desync=fake:blob=quic_google:repeats=6

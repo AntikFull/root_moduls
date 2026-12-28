@@ -1,0 +1,23 @@
+# lists/telegram_ws.list — опциональный профиль обхода Telegram Web/DC/WS
+# Включается параметром TELEGRAM_WS="1" в nfqws2.conf (или в WebUI).
+# По одному домену на строку; комментарии начинаются с #.
+web.telegram.org
+t.me
+telegram.org
+telegram.me
+tdesktop.com
+telesco.pe
+telegra.ph
+tg.dev
+core.telegram.org
+kws1.web.telegram.org
+kws2.web.telegram.org
+kws4.web.telegram.org
+kws5.web.telegram.org
+venus.web.telegram.org
+pluto.web.telegram.org
+flora.web.telegram.org
+zws1.web.telegram.org
+zws2.web.telegram.org
+zws4.web.telegram.org
+zws5.web.telegram.org

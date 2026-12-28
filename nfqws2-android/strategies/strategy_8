@@ -1,0 +1,16 @@
+# NAME=YOUTUBE_DISORDER_COMBO
+# DESC=Рекомендуемый: YouTube/TLS multidisorder + fake + отдельный QUIC google
+--filter-tcp={TCP_PORTS}
+--filter-l7=tls,http
+--out-range=-d10
+--payload=tls_client_hello
+--lua-desync=fake:blob=tls_google:repeats=6:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:tcp_ts_up:tls_mod=rnd,dupsid
+--lua-desync=multidisorder:pos=1,midsld
+--payload=http_req
+--lua-desync=http_methodeol:badsum
+--new
+--filter-udp=443
+--filter-l7=quic
+--out-range=<n2
+--payload=quic_initial
+--lua-desync=fake:blob=quic_google:repeats=11

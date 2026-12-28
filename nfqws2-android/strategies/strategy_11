@@ -1,0 +1,23 @@
+# NAME=ALT14_MULTI_ALL
+# DESC=Современный универсал (ALT14): TLS + HTTP + QUIC + Discord Voice
+--filter-tcp={TCP_PORTS}
+--filter-l7=tls,http
+--out-range=-d10
+--payload=tls_client_hello
+--lua-desync=fake:blob=fake_default_tls:repeats=6:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:tcp_ts_up:tls_mod=rnd,dupsid
+--lua-desync=multisplit:pos=1,sniext+1,midsld:seqovl=5:seqovl_pattern=0x1603030000
+--payload=http_req
+--lua-desync=fake:blob=fake_default_http:repeats=2:tcp_ack=-66000
+--lua-desync=http_methodeol:badsum
+--new
+--filter-udp=443
+--filter-l7=quic
+--out-range=<n2
+--payload=quic_initial
+--lua-desync=fake:blob=quic_google:repeats=11
+--new
+--filter-udp=590-600,1400,3478-3481,5349,19294-19344,50000-50100
+--filter-l7=wireguard,stun,discord,mtproto
+--out-range=-d10
+--payload=wireguard_initiation,wireguard_response,wireguard_cookie,stun,discord_ip_discovery,mtproto_initial
+--lua-desync=fake:blob=stun_fake:repeats=4

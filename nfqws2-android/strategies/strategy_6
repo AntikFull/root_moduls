@@ -1,0 +1,16 @@
+# NAME=FAKE_TLS_RU_BADSEQ
+# DESC=Фейк под sberbank.ru + badseq + multisplit seqovl + QUIC
+--filter-tcp={TCP_PORTS}
+--filter-l7=tls,http
+--out-range=-d10
+--payload=tls_client_hello
+--lua-desync=fake:blob=tls_sber:repeats=4:tcp_ack=-66000:badseq:tcp_ts_up
+--lua-desync=multisplit:pos=1,5,midsld:seqovl=5:seqovl_pattern=0x1603030000
+--payload=http_req
+--lua-desync=multisplit:pos=1,midsld
+--new
+--filter-udp=443
+--filter-l7=quic
+--out-range=<n2
+--payload=quic_initial
+--lua-desync=fake:blob=quic_vk:repeats=6

@@ -1,0 +1,16 @@
+# NAME=FAKE_TLS_VK_MIDSLD
+# DESC=Фейк под vk.com + tcp_ack=-66000 + multisplit midsld + QUIC vk
+--filter-tcp={TCP_PORTS}
+--filter-l7=tls,http
+--out-range=-d10
+--payload=tls_client_hello
+--lua-desync=fake:blob=tls_vk:repeats=6:tls_mod=rnd,dupsid:tcp_ack=-66000:tcp_ts_up
+--lua-desync=multisplit:pos=1,midsld:seqovl=2:seqovl_pattern=0x1603
+--payload=http_req
+--lua-desync=http_methodeol:badsum
+--new
+--filter-udp=443
+--filter-l7=quic
+--out-range=<n2
+--payload=quic_initial
+--lua-desync=fake:blob=quic_vk:repeats=8

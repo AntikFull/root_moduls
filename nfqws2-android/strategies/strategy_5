@@ -1,0 +1,16 @@
+# NAME=FAKE_TLS_GOOGLE
+# DESC=Фейк с профилем google.com + padencap + QUIC google
+--filter-tcp={TCP_PORTS}
+--filter-l7=tls,http
+--out-range=-d10
+--payload=tls_client_hello
+--lua-desync=fake:blob=tls_google:repeats=6:tls_mod=rnd,dupsid:tcp_ack=-66000:tcp_ts_up
+--lua-desync=multisplit:pos=1,sniext+1,midsld:seqovl=5:seqovl_pattern=0x1603030000
+--payload=http_req
+--lua-desync=http_methodeol:badsum
+--new
+--filter-udp=443
+--filter-l7=quic
+--out-range=<n2
+--payload=quic_initial
+--lua-desync=fake:blob=quic_google:repeats=8

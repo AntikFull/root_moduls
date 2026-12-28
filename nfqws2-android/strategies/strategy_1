@@ -1,0 +1,3 @@
+# NAME=DIRECT
+# DESC=Прямой доступ без обхода DPI (nfqws2 не запускается)
+# MODE=DIRECT

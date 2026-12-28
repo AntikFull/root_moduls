@@ -1,0 +1,23 @@
+# NAME=DISCORD_VOICE_WEBRTC
+# DESC=Discord/WebRTC: TCP + отдельный QUIC + профиль голосовых UDP-портов
+--filter-tcp={TCP_PORTS}
+--filter-l7=tls,http
+--out-range=-d10
+--payload=tls_client_hello
+--lua-desync=fake:blob=tls_google:repeats=6:tcp_ack=-66000:tcp_ts_up:tls_mod=rnd,dupsid
+--lua-desync=multisplit:pos=1,midsld
+--payload=http_req
+--lua-desync=http_methodeol:badsum
+--new
+--filter-udp=443
+--filter-l7=quic
+--out-range=<n2
+--payload=quic_initial
+--lua-desync=fake:blob=quic_google:repeats=8
+--new
+--filter-udp=19294-19344,50000-50100
+--filter-l7=discord,stun
+--out-range=-d10
+--payload=discord_ip_discovery,stun
+--lua-desync=fake:blob=discord_ip_discovery:repeats=4
+--lua-desync=udplen:increment=32:min=100:max=1350

@@ -1,0 +1,2267 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>NFQWS2 Android</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --bg-elev: #121722;
+    --card: #161c29;
+    --card-2: #1c2435;
+    --border: rgba(255,255,255,0.08);
+    --border-strong: rgba(255,255,255,0.16);
+    --text: #eef2f8;
+    --muted: #93a0b8;
+    --accent: #4c8dff;
+    --accent-soft: rgba(76,141,255,0.15);
+    --ok: #29c77f;
+    --ok-soft: rgba(41,199,127,0.15);
+    --warn: #f0ad4e;
+    --warn-soft: rgba(240,173,78,0.15);
+    --err: #ff5c6c;
+    --err-soft: rgba(255,92,108,0.15);
+    --radius: 14px;
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-size: 14px;
+    line-height: 1.45;
+    overflow-x: hidden;
+  }
+  body {
+    padding-top: var(--safe-top);
+    padding-bottom: calc(74px + var(--safe-bottom));
+    min-height: 100vh;
+  }
+
+  /* Header */
+  header.topbar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: rgba(11,14,20,0.88);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .brand-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    background: linear-gradient(135deg, #3b82f6, #1d4ed8);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    box-shadow: 0 4px 12px rgba(59,130,246,0.3);
+  }
+  .brand-title {
+    font-weight: 700;
+    font-size: 15px;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+  }
+  .brand-sub {
+    font-size: 11px;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--muted);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .pill .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--muted);
+  }
+  .pill.ok { background: var(--ok-soft); border-color: rgba(41,199,127,0.35); color: var(--ok); }
+  .pill.ok .dot { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .pill.warn { background: var(--warn-soft); border-color: rgba(240,173,78,0.35); color: var(--warn); }
+  .pill.warn .dot { background: var(--warn); }
+  .pill.err { background: var(--err-soft); border-color: rgba(255,92,108,0.35); color: var(--err); }
+  .pill.err .dot { background: var(--err); }
+
+  main {
+    max-width: 780px;
+    margin: 0 auto;
+    padding: 14px 14px 20px;
+  }
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; animation: fadeIn 0.16s ease-out; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
+
+  /* Cards */
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px;
+    margin-bottom: 12px;
+  }
+  .card-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .card-sub {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: -6px;
+    margin-bottom: 10px;
+  }
+
+  /* Hero */
+  .hero {
+    background: linear-gradient(180deg, rgba(76,141,255,0.09) 0%, var(--card) 65%);
+    border-color: rgba(76,141,255,0.22);
+  }
+  .hero-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .hero-state {
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  .hero-meta {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+  .badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 12px;
+  }
+  .badge {
+    font-size: 11px;
+    padding: 3px 8px;
+    border-radius: 7px;
+    background: var(--card-2);
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .badge strong { color: var(--text); font-weight: 600; }
+  .badge.ok { background: var(--ok-soft); border-color: rgba(41,199,127,0.3); color: var(--ok); }
+  .badge.warn { background: var(--warn-soft); border-color: rgba(240,173,78,0.3); color: var(--warn); }
+  .badge.err { background: var(--err-soft); border-color: rgba(255,92,108,0.3); color: var(--err); }
+
+  /* Buttons */
+  .btn-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px;
+  }
+  .btn-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  button.btn {
+    appearance: none;
+    border: 1px solid var(--border-strong);
+    background: var(--card-2);
+    color: var(--text);
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    transition: background 0.14s, transform 0.08s, border-color 0.14s, opacity 0.14s;
+    min-height: 40px;
+  }
+  button.btn:active { transform: scale(0.98); }
+  button.btn:disabled { opacity: 0.45; pointer-events: none; }
+  button.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.btn.ok { background: var(--ok-soft); border-color: rgba(41,199,127,0.45); color: var(--ok); }
+  button.btn.warn { background: var(--warn-soft); border-color: rgba(240,173,78,0.45); color: var(--warn); }
+  button.btn.err { background: var(--err-soft); border-color: rgba(255,92,108,0.45); color: var(--err); }
+  button.btn.small { padding: 6px 10px; font-size: 12px; min-height: 32px; border-radius: 8px; }
+  button.btn.grow { flex: 1 1 auto; }
+
+  /* Metrics grid */
+  .metrics {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+  }
+  @media (max-width: 420px) {
+    .metrics { grid-template-columns: repeat(2, 1fr); }
+  }
+  .metric {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px;
+  }
+  .metric-label { font-size: 11px; color: var(--muted); }
+  .metric-val { font-size: 17px; font-weight: 700; margin-top: 2px; }
+
+  /* Forms */
+  .field { margin-bottom: 12px; }
+  .field:last-child { margin-bottom: 0; }
+  label.field-label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+    margin-bottom: 6px;
+  }
+  select, input[type="text"], input[type="number"], textarea {
+    width: 100%;
+    background: var(--bg-elev);
+    border: 1px solid var(--border-strong);
+    color: var(--text);
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 13px;
+    outline: none;
+    transition: border-color 0.14s;
+  }
+  select:focus, input:focus, textarea:focus { border-color: var(--accent); }
+  textarea.code {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.45;
+    min-height: 220px;
+    resize: vertical;
+    white-space: pre;
+    overflow-x: auto;
+  }
+  .field-hint {
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 5px;
+    line-height: 1.4;
+  }
+  .two-col {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 10px;
+  }
+
+  /* Toggles */
+  .toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .toggle-row:last-child { border-bottom: none; padding-bottom: 0; }
+  .toggle-row:first-child { padding-top: 0; }
+  .toggle-info { min-width: 0; }
+  .toggle-title { font-size: 13px; font-weight: 600; }
+  .toggle-desc { font-size: 11px; color: var(--muted); margin-top: 1px; }
+  .switch {
+    position: relative;
+    width: 44px;
+    height: 24px;
+    flex-shrink: 0;
+  }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute;
+    inset: 0;
+    background: var(--card-2);
+    border: 1px solid var(--border-strong);
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background 0.16s, border-color 0.16s;
+  }
+  .slider::before {
+    content: "";
+    position: absolute;
+    width: 18px;
+    height: 18px;
+    left: 2px;
+    top: 2px;
+    background: var(--muted);
+    border-radius: 50%;
+    transition: transform 0.16s, background 0.16s;
+  }
+  .switch input:checked + .slider {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+  }
+  .switch input:checked + .slider::before {
+    transform: translateX(20px);
+    background: var(--accent);
+  }
+
+  /* Chips */
+  .chips {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    padding-bottom: 6px;
+    margin-bottom: 10px;
+    scrollbar-width: none;
+  }
+  .chips::-webkit-scrollbar { display: none; }
+  .chip {
+    flex-shrink: 0;
+    padding: 7px 11px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    border: 1px solid var(--border);
+    background: var(--bg-elev);
+    color: var(--muted);
+    cursor: pointer;
+    transition: all 0.14s;
+  }
+  .chip.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  /* Probe list */
+  .probe-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+  }
+  .probe-row:last-child { border-bottom: none; }
+  .probe-host {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .probe-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+  .probe-dot.ok { background: var(--ok); }
+  .probe-dot.err { background: var(--err); }
+  .probe-detail { color: var(--muted); font-family: var(--font-mono); font-size: 11px; white-space: nowrap; }
+
+  /* Log & preview boxes */
+  pre.console {
+    margin: 0;
+    background: #080b10;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1.45;
+    max-height: 300px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: #cdd6e5;
+  }
+
+  .dirty-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--warn);
+    margin-left: 4px;
+    vertical-align: middle;
+  }
+  .hidden { display: none !important; }
+
+  /* Bottom nav */
+  nav.bottom-nav {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 30;
+    background: rgba(11,14,20,0.94);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-top: 1px solid var(--border);
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    padding: 6px 8px calc(6px + var(--safe-bottom));
+  }
+  .nav-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    padding: 6px 4px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    border-radius: 10px;
+    transition: color 0.14s, background 0.14s;
+  }
+  .nav-btn.active {
+    color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .nav-btn svg { width: 20px; height: 20px; }
+
+  /* Toast */
+  #toast {
+    position: fixed;
+    left: 50%;
+    bottom: calc(80px + var(--safe-bottom));
+    transform: translateX(-50%) translateY(16px);
+    background: #1f293d;
+    color: var(--text);
+    border: 1px solid var(--border-strong);
+    padding: 9px 14px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s, transform 0.18s;
+    z-index: 50;
+    max-width: calc(100vw - 28px);
+    text-align: center;
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  #toast.ok { border-color: rgba(41,199,127,0.5); color: #b7f5d7; }
+  #toast.err { border-color: rgba(255,92,108,0.5); color: #ffc2c8; }
+
+  /* Banner */
+  .banner {
+    padding: 10px 12px;
+    border-radius: 10px;
+    font-size: 12px;
+    margin-bottom: 12px;
+    border: 1px solid var(--border);
+    background: var(--card-2);
+    color: var(--muted);
+  }
+  .banner.err { background: var(--err-soft); border-color: rgba(255,92,108,0.4); color: #ffd0d5; }
+  .banner.warn { background: var(--warn-soft); border-color: rgba(240,173,78,0.4); color: #ffe3b8; }
+  .banner.info { background: var(--accent-soft); border-color: rgba(76,141,255,0.4); color: #d6e6ff; }
+  .banner-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+
+  .auto-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 0;
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+  }
+  .auto-row:last-child { border-bottom: none; }
+  .auto-domain {
+    font-family: var(--font-mono);
+    word-break: break-all;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  .auto-actions { display: flex; gap: 6px; flex-shrink: 0; }
+  .quic-box {
+    margin-bottom: 10px;
+    padding: 9px 10px;
+    border-radius: 10px;
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-icon" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+        <path d="M9 12l2 2 4-4"/>
+      </svg>
+    </div>
+    <div>
+      <div class="brand-title">NFQWS2 Android</div>
+      <div class="brand-sub">
+        <span id="app-ver">v1.6.0</span>
+        <span>&middot;</span>
+        <span id="coreVer">nfqws2</span>
+      </div>
+    </div>
+  </div>
+  <div id="statusPill" class="pill"><span class="dot"></span><span id="statusPillText">Загрузка</span></div>
+</header>
+
+<main>
+  <div id="envBanner" class="banner warn hidden"></div>
+  <div id="broadBanner" class="banner warn hidden">
+    <div class="banner-row">
+      <span id="broadBannerText"></span>
+      <button id="btnCleanBroad" class="btn small warn" type="button">Очистить</button>
+    </div>
+  </div>
+  <div id="failoverBanner" class="banner info hidden"></div>
+
+  <!-- TAB 1: DASHBOARD -->
+  <section id="tab-home" class="tab-panel active">
+    <div class="card hero">
+      <div class="hero-top">
+        <div>
+          <div id="heroState" class="hero-state">Проверка состояния...</div>
+          <div id="heroMeta" class="hero-meta">&mdash;</div>
+        </div>
+        <button id="btnRefreshTop" class="btn small" type="button" title="Обновить">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+        </button>
+      </div>
+      <div class="badges" id="heroBadges"></div>
+      <div class="btn-grid">
+        <button id="btnStart" class="btn ok" type="button">Запустить</button>
+        <button id="btnStop" class="btn err" type="button">Остановить</button>
+        <button id="btnRestart" class="btn primary" type="button">Перезапустить</button>
+        <button id="btnUnstick" class="btn warn" type="button">Сброс (unstick)</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Сводка правил и списков</div>
+      <div class="metrics">
+        <div class="metric"><div class="metric-label">user.list</div><div class="metric-val" id="mUser">0</div></div>
+        <div class="metric"><div class="metric-label">exclude.list</div><div class="metric-val" id="mExclude">0</div></div>
+        <div class="metric"><div class="metric-label">auto.list</div><div class="metric-val" id="mAuto">0</div></div>
+        <div class="metric"><div class="metric-label">Память доменов</div><div class="metric-val" id="mDomMap">0</div></div>
+        <div class="metric"><div class="metric-label">RAM (RSS)</div><div class="metric-val" id="mRss">0 МБ</div></div>
+        <div class="metric"><div class="metric-label">NFQ OUT</div><div class="metric-val" id="mNfqOut">0</div></div>
+        <div class="metric"><div class="metric-label">NFQ IN</div><div class="metric-val" id="mNfqIn">0</div></div>
+        <div class="metric"><div class="metric-label">ipset.list</div><div class="metric-val" id="mIpset">0</div></div>
+        <div class="metric"><div class="metric-label">ipset_exclude</div><div class="metric-val" id="mIpsetExcl">0</div></div>
+        <div class="metric"><div class="metric-label">force_tcp UID</div><div class="metric-val" id="mUids">0</div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>Диагностика ТСПУ, QUIC и автоподбор</span>
+      </div>
+      <div class="card-sub">Автоматически находит ваш YouTube GGC-узел, классифицирует блокировки (<code>tcp_timeout</code> / <code>sni_timeout</code> / <code>http_timeout</code>) и проверяет UDP/443 (QUIC).</div>
+      <div class="btn-row" style="margin-bottom:10px;">
+        <button id="btnDpiDiag" class="btn primary grow" type="button">Диагностика ТСПУ + QUIC</button>
+        <button id="btnAutoSelect" class="btn warn grow" type="button">Подобрать стратегию</button>
+        <button id="btnDeepCheck" class="btn grow" type="button">Глубокий подбор</button>
+      </div>
+      <div class="btn-row" style="margin-bottom:10px;align-items:center;">
+        <input id="probeDomainInput" type="text" placeholder="Домен для подбора (например, googlevideo.com)" style="flex:1;min-width:0;padding:8px 10px;border-radius:10px;border:1px solid var(--border);background:var(--bg2);color:var(--text);font-size:12px;">
+        <button id="btnProbeDomain" class="btn" type="button" style="white-space:nowrap;">Подбор</button>
+      </div>
+      <div id="ggcBox" class="quic-box hidden" style="margin-bottom:8px;gap:8px;flex-wrap:wrap;align-items:center;"></div>
+      <div id="quicBox" class="quic-box hidden"></div>
+      <div id="probeResults" style="font-size:12px;color:var(--muted);">Если YouTube показывает превью, но не грузит видео — нажмите «Диагностика ТСПУ + QUIC» (автоматически найдёт ваш GGC-узел), затем «Подобрать для GGC».</div>
+    </div>
+  </section>
+
+  <!-- TAB 2: STRATEGIES & OPTIONS -->
+  <section id="tab-strat" class="tab-panel">
+    <div class="card">
+      <div class="card-title">
+        <span>Режим обхода</span>
+        <span id="stratDirty" class="dirty-dot hidden" title="Есть несохранённые изменения"></span>
+      </div>
+      <div class="field">
+        <label class="field-label" for="strategyMode">Режим (STRATEGY_MODE)</label>
+        <select id="strategyMode">
+          <option value="SMART">SMART (авто-ротация по профилям + шаблоны исключений)</option>
+          <option value="PRESET">PRESET (одна выбранная стратегия)</option>
+          <option value="CUSTOM">CUSTOM (свои аргументы nfqws2)</option>
+        </select>
+      </div>
+      <div class="field" id="presetField">
+        <label class="field-label" for="selectedStrategy">Стратегия (SELECTED_STRATEGY)</label>
+        <select id="selectedStrategy"></select>
+        <div id="strategyDesc" class="field-hint"></div>
+      </div>
+      <div class="field hidden" id="customField">
+        <label class="field-label" for="customArgs">Аргументы (NFQWS_ARGS_CUSTOM)</label>
+        <textarea id="customArgs" class="code" style="min-height:110px;" placeholder="--filter-tcp=443 --lua-desync=multidisorder:pos=1,midsld"></textarea>
+        <div class="field-hint">Передаются как есть с безопасным разбором без globbing.</div>
+      </div>
+      <div class="field">
+        <label class="field-label" for="hostlistMode">Режим списков доменов (HOSTLIST_MODE)</label>
+        <select id="hostlistMode">
+          <option value="AUTO">AUTO (автообучение в auto.list + exclude)</option>
+          <option value="LIST">LIST (только user.list + exclude)</option>
+          <option value="ALL">ALL (все домены кроме exclude)</option>
+        </select>
+      </div>
+      <div class="btn-row">
+        <button id="btnApplyStrategy" class="btn primary grow" type="button">Применить и перезапустить</button>
+        <button id="btnDryRun" class="btn" type="button">Dry-run</button>
+      </div>
+    </div>
+
+    <div class="card hidden" id="dryRunCard">
+      <div class="card-title">
+        <span>Собранные аргументы (dry-run)</span>
+        <button id="btnCloseDryRun" class="btn small" type="button">Скрыть</button>
+      </div>
+      <pre id="dryRunOut" class="console"></pre>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Параметры и функции</div>
+      <div class="toggle-row">
+        <div class="toggle-info">
+          <div class="toggle-title">Раздача Wi-Fi (Hotspot)</div>
+          <div class="toggle-desc"><code>ENABLE_HOTSPOT</code> &mdash; обработка трафика в FORWARD</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="optHotspot"><span class="slider"></span></label>
+      </div>
+      <div class="toggle-row">
+        <div class="toggle-info">
+          <div class="toggle-title">Блокировать QUIC (UDP/443)</div>
+          <div class="toggle-desc"><code>FORCE_TCP</code> &mdash; принудительный переход на TCP/HTTP2</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="optForceTcp"><span class="slider"></span></label>
+      </div>
+      <div class="toggle-row">
+        <div class="toggle-info">
+          <div class="toggle-title">QUIC DROP для клиентов раздачи</div>
+          <div class="toggle-desc"><code>FORCE_TCP_HOTSPOT</code> &mdash; только если нужно для Hotspot</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="optForceTcpHotspot"><span class="slider"></span></label>
+      </div>
+      <div class="toggle-row">
+        <div class="toggle-info">
+          <div class="toggle-title">Поддержка IPv6</div>
+          <div class="toggle-desc"><code>IPV6_ENABLED</code> &mdash; правила ip6tables</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="optIpv6"><span class="slider"></span></label>
+      </div>
+      <div class="toggle-row">
+        <div class="toggle-info">
+          <div class="toggle-title">YouTube wssize_fixer</div>
+          <div class="toggle-desc"><code>YOUTUBE_WSSIZE</code> &mdash; отдельный профиль (zapret2 v1.0.9+)</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="optYtWssize"><span class="slider"></span></label>
+      </div>
+      <div class="toggle-row">
+        <div class="toggle-info">
+          <div class="toggle-title">Расширенный UDP-фильтр (игры)</div>
+          <div class="toggle-desc"><code>UDP_GAME_FILTER</code> &mdash; payload=unknown на 49152-65535</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="optUdpGame"><span class="slider"></span></label>
+      </div>
+      <div class="toggle-row">
+        <div class="toggle-info">
+          <div class="toggle-title">Автопауза на доверенных Wi-Fi</div>
+          <div class="toggle-desc"><code>WIFI_DIRECT_AUTO</code> &mdash; сверка с <code>wifi_direct_ssids.list</code></div>
+        </div>
+        <label class="switch"><input type="checkbox" id="optWifiDirect"><span class="slider"></span></label>
+      </div>
+      <div class="toggle-row">
+        <div class="toggle-info">
+          <div class="toggle-title">Профиль Telegram Web/DC/WS</div>
+          <div class="toggle-desc"><code>TELEGRAM_WS</code> &mdash; использует <code>lists/telegram_ws.list</code></div>
+        </div>
+        <label class="switch"><input type="checkbox" id="optTelegramWs"><span class="slider"></span></label>
+      </div>
+      <div class="toggle-row">
+        <div class="toggle-info">
+          <div class="toggle-title">Экспериментальный rxdesync (YouTube)</div>
+          <div class="toggle-desc"><code>RXDESYNC</code> &mdash; сохраняет Window Scale + cutoff=handshake (zapret2 PR #399)</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="optRxdesync"><span class="slider"></span></label>
+      </div>
+      <div class="field" style="padding:4px 0 8px;">
+        <label class="field-label" for="optRxdesyncMode">RXDESYNC_MODE</label>
+        <select id="optRxdesyncMode">
+          <option value="window_guard">window_guard (безопасный)</option>
+          <option value="zwp_split">zwp_split (агрессивный ZWP)</option>
+          <option value="observe">observe (только диагностика)</option>
+        </select>
+      </div>
+      <div class="toggle-row">
+        <div class="toggle-info">
+          <div class="toggle-title">QUIC v2 Upgrade</div>
+          <div class="toggle-desc"><code>QUIC_UPGRADE</code> &mdash; <code>smart_quic #4</code> (nfqws2-keenetic v1.6.5)</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="optQuicUpgrade"><span class="slider"></span></label>
+      </div>
+      <div class="toggle-row">
+        <div class="toggle-info">
+          <div class="toggle-title">GKI Fastpath (без connbytes)</div>
+          <div class="toggle-desc"><code>GKI_FASTPATH</code> &mdash; пропуск пустых TCP ACK мимо NFQUEUE</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="optGkiFastpath"><span class="slider"></span></label>
+      </div>
+      <div class="toggle-row">
+        <div class="toggle-info">
+          <div class="toggle-title">Авто-переключение при сбое (Self-Healing)</div>
+          <div class="toggle-desc"><code>AUTO_FAILOVER</code> &mdash; проверяет только при включённом экране</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="optAutoFailover"><span class="slider"></span></label>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Логирование, таймеры и экономия АКБ</div>
+      <div class="two-col">
+        <div class="field">
+          <label class="field-label" for="optLogLevel">LOG_LEVEL</label>
+          <select id="optLogLevel">
+            <option value="0">0 (выключено, мин. CPU)</option>
+            <option value="1">1 (debug в файл)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label class="field-label" for="optLogMaxKb">LOG_MAX_KB</label>
+          <input type="number" id="optLogMaxKb" min="64" max="8192" step="64" value="512">
+        </div>
+      </div>
+      <div class="two-col">
+        <div class="field">
+          <label class="field-label" for="optAutoFoInterval">AUTO_FAILOVER_INTERVAL (с)</label>
+          <input type="number" id="optAutoFoInterval" min="60" max="1800" step="30" value="180">
+        </div>
+        <div class="field">
+          <label class="field-label" for="optAutoFoCooldown">AUTO_FAILOVER_COOLDOWN (с)</label>
+          <input type="number" id="optAutoFoCooldown" min="120" max="3600" step="60" value="600">
+        </div>
+      </div>
+      <div class="field">
+        <label class="field-label" for="optWatchInterval">FORCE_TCP_WATCH_INTERVAL (сек)</label>
+        <input type="number" id="optWatchInterval" min="15" max="600" step="5" value="60">
+      </div>
+      <div class="btn-row">
+        <button id="btnSaveTuning" class="btn primary grow" type="button">Сохранить параметры</button>
+        <button id="btnRefreshUids" class="btn" type="button">Обновить UID</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: LISTS -->
+  <section id="tab-lists" class="tab-panel">
+    <div class="card">
+      <div class="card-title">
+        <span>Редактор списков</span>
+        <span id="listMeta" style="font-size:11px;color:var(--muted);font-weight:500;">0 записей</span>
+      </div>
+      <div class="chips" id="listChips">
+        <button class="chip active" data-list="user" type="button">user</button>
+        <button class="chip" data-list="exclude" type="button">exclude</button>
+        <button class="chip" data-list="auto" type="button">auto</button>
+        <button class="chip" data-list="ipset" type="button">ipset</button>
+        <button class="chip" data-list="ipset_exclude" type="button">ipset_exclude</button>
+        <button class="chip" data-list="force_tcp_apps" type="button">force_tcp_apps</button>
+        <button class="chip" data-list="telegram_ws" type="button">telegram_ws</button>
+        <button class="chip" data-list="wifi_direct_ssids" type="button">wifi_direct</button>
+        <button class="chip" data-list="probe_hosts" type="button">probe_hosts</button>
+        <button class="chip" data-list="domain_map" type="button">Память доменов</button>
+      </div>
+      <div id="listHint" class="field-hint" style="margin-top:0;margin-bottom:8px;"></div>
+      <div id="domainBuckets" class="badges hidden" style="margin-bottom:8px;"></div>
+      <div class="field" style="margin-bottom:8px;">
+        <input type="text" id="listSearch" placeholder="Поиск / фильтр по доменам...">
+      </div>
+      <div id="autoInteractive" class="hidden" style="max-height:320px;overflow-y:auto;background:var(--bg-elev);border:1px solid var(--border);border-radius:10px;padding:6px 10px;margin-bottom:8px;"></div>
+      <textarea id="listEditor" class="code" spellcheck="false" placeholder="Один элемент на строку"></textarea>
+      <div class="btn-row" style="margin-top:10px;">
+        <button id="btnSaveList" class="btn primary grow" type="button">Сохранить список</button>
+        <button id="btnReloadList" class="btn" type="button">Перечитать</button>
+        <button id="btnClearAuto" class="btn err hidden" type="button">Очистить auto</button>
+        <button id="btnClearDomMap" class="btn err hidden" type="button">Сбросить память</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 4: CONFIG & LOGS -->
+  <section id="tab-logs" class="tab-panel">
+    <div class="card">
+      <div class="card-title">
+        <span>Логи</span>
+        <div class="btn-row">
+          <button id="btnRefreshLogs" class="btn small" type="button">Обновить</button>
+          <button id="btnClearLogs" class="btn small err" type="button">Очистить</button>
+        </div>
+      </div>
+      <pre id="logOut" class="console">Загрузка...</pre>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>Файл nfqws2.conf</span>
+        <span id="cfgDirty" class="dirty-dot hidden" title="Есть несохранённые изменения"></span>
+      </div>
+      <textarea id="configEditor" class="code" spellcheck="false" style="min-height:240px;"></textarea>
+      <div class="btn-row" style="margin-top:10px;">
+        <button id="btnSaveConfig" class="btn primary grow" type="button">Сохранить конфиг</button>
+        <button id="btnReloadConfig" class="btn" type="button">Перечитать</button>
+        <button id="btnReloadService" class="btn warn" type="button">Reload</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<nav class="bottom-nav">
+  <button class="nav-btn active" data-tab="home" type="button">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 10v10h14V10"/></svg>
+    <span>Обзор</span>
+  </button>
+  <button class="nav-btn" data-tab="strat" type="button">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+    <span>Стратегии</span>
+  </button>
+  <button class="nav-btn" data-tab="lists" type="button">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg>
+    <span>Списки</span>
+  </button>
+  <button class="nav-btn" data-tab="logs" type="button">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+    <span>Логи</span>
+  </button>
+</nav>
+
+<div id="toast"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  var CONTROL_BIN = '/data/adb/modules/nfqws2-android/bin/nfqws2-control';
+  var CHUNK_SIZE = 20000;
+  var LIST_HINTS = {
+    user: 'Домены, к которым всегда применяется обход (по одному на строку, без http://).',
+    exclude: 'Домены-исключения (госуслуги, банки, РФ-сервисы). Применяются ко всем профилям через шаблон.',
+    auto: 'Автоматически собранные домены в режиме HOSTLIST_MODE=AUTO. Можно просмотреть или очистить.',
+    ipset: 'Дополнительные IP/CIDR, для которых всегда включается обход (по одному на строку).',
+    ipset_exclude: 'IP/CIDR-исключения (частные подсети и РФ-банки). Применяются ко всем профилям.',
+    force_tcp_apps: 'Пакеты приложений (по одному на строку), которым блокируется QUIC (UDP/443). При сохранении UID обновляются автоматически.',
+    telegram_ws: 'Домены Telegram Web/DC/WS для опционального профиля (включается переключателем TELEGRAM_WS).',
+    wifi_direct_ssids: 'Имена доверенных Wi-Fi сетей (SSID), в которых nfqws2 автоматически ставится на паузу при WIFI_DIRECT_AUTO=1.',
+    probe_hosts: 'Хосты для проверки доступности (формат: host или host=204//generate_204). Используются диагностикой и Auto-Failover.',
+    domain_map: 'Постоянная память стратегий по доменам (state/domain_strategies.tsv и списки state/strat_lists/<профиль>_sN.list). При сбое домен автоматически мигрирует в следующий список.'
+  };
+
+  var state = {
+    currentTab: 'home',
+    currentList: 'user',
+    currentListRaw: '',
+    domainMap: null,
+    strategies: [],
+    lastStatus: null,
+    pollTimer: null,
+    inFlightStatus: false,
+    cbSeq: 0,
+    dirty: { strat: false, opts: false, list: false, cfg: false },
+    toastTimer: null
+  };
+
+  function $(id) { return document.getElementById(id); }
+
+  function shellQuote(arg) {
+    return "'" + String(arg).replace(/'/g, "'\\''") + "'";
+  }
+
+  function showToast(msg, kind) {
+    var el = $('toast');
+    el.textContent = String(msg || '');
+    el.className = 'show' + (kind ? ' ' + kind : '');
+    clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(function () {
+      el.className = '';
+    }, 3200);
+  }
+
+  function showBanner(msg, kind) {
+    var el = $('envBanner');
+    if (!msg) {
+      el.classList.add('hidden');
+      return;
+    }
+    el.textContent = msg;
+    el.className = 'banner ' + (kind || 'warn');
+  }
+
+  function b64EncodeUtf8(str) {
+    var bytes = new TextEncoder().encode(String(str == null ? '' : str));
+    var bin = '';
+    var step = 8192;
+    for (var i = 0; i < bytes.length; i += step) {
+      var chunk = bytes.subarray(i, i + step);
+      for (var j = 0; j < chunk.length; j++) bin += String.fromCharCode(chunk[j]);
+    }
+    return btoa(bin);
+  }
+
+  function b64DecodeUtf8(b64) {
+    var clean = String(b64 || '').replace(/\s+/g, '');
+    if (!clean) return '';
+    var bin = atob(clean);
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  }
+
+  function getKsuBridge() {
+    if (typeof window.ksu === 'object' && window.ksu && typeof window.ksu.exec === 'function') return window.ksu;
+    if (typeof ksu === 'object' && ksu && typeof ksu.exec === 'function') return ksu;
+    return null;
+  }
+
+  function execShell(cmd, timeoutMs) {
+    var k = getKsuBridge();
+    if (!k) {
+      return Promise.resolve({
+        code: 127,
+        stdout: '',
+        stderr: 'Не найден мост KernelSU/APatch (window.ksu.exec). Откройте WebUI внутри менеджера root.'
+      });
+    }
+    var ms = timeoutMs || 25000;
+    return new Promise(function (resolve) {
+      var settled = false;
+      var cbName = '_nfqws2_cb_' + (++state.cbSeq) + '_' + Date.now();
+      var timer = setTimeout(function () {
+        finish(124, '', 'Таймаут выполнения команды');
+      }, ms);
+
+      function finish(code, stdout, stderr) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { delete window[cbName]; } catch (_) { window[cbName] = undefined; }
+        resolve({
+          code: typeof code === 'number' ? code : (parseInt(code, 10) || 0),
+          stdout: stdout == null ? '' : String(stdout),
+          stderr: stderr == null ? '' : String(stderr)
+        });
+      }
+
+      window[cbName] = function (errno, stdout, stderr) {
+        finish(errno, stdout, stderr);
+      };
+
+      // 1) Official KernelSU & APatch WebViewInterface: exec(cmd, optionsJson, callbackName)
+      try {
+        var ret = k.exec(cmd, '{}', cbName);
+        if (ret && typeof ret.then === 'function') {
+          ret.then(function (r) {
+            if (r && typeof r === 'object') finish(r.errno != null ? r.errno : (r.code || 0), r.stdout, r.stderr);
+            else finish(0, r, '');
+          }).catch(function (e) {
+            finish(1, '', e && e.message ? e.message : String(e));
+          });
+          return;
+        }
+        return;
+      } catch (_) {
+        // Fall through to WebUI X / sync fallback
+      }
+
+      // 2) WebUI X / MMRL legacy 2-arg async exec(cmd, callbackName)
+      try {
+        var ret2 = k.exec(cmd, cbName);
+        if (ret2 && typeof ret2.then === 'function') {
+          ret2.then(function (r) {
+            if (r && typeof r === 'object') finish(r.errno != null ? r.errno : (r.code || 0), r.stdout, r.stderr);
+            else finish(0, r, '');
+          }).catch(function (e) {
+            finish(1, '', e && e.message ? e.message : String(e));
+          });
+          return;
+        }
+        return;
+      } catch (_) {
+        // Fall through to sync 1-arg fallback
+      }
+
+      // 3) Last-resort sync exec(cmd)
+      try {
+        var syncOut = k.exec(cmd);
+        finish(0, syncOut, '');
+      } catch (e) {
+        finish(1, '', e && e.message ? e.message : String(e));
+      }
+    });
+  }
+
+  function control(args, timeoutMs) {
+    var cmd = shellQuote(CONTROL_BIN);
+    for (var i = 0; i < args.length; i++) cmd += ' ' + shellQuote(args[i]);
+    return execShell(cmd, timeoutMs);
+  }
+
+  function errText(res, fallback) {
+    var s = (res && (res.stderr || res.stdout)) ? (res.stderr || res.stdout).trim() : '';
+    return s || fallback || ('Ошибка (код ' + (res ? res.code : '?') + ')');
+  }
+
+  function countEffectiveLines(text) {
+    var lines = String(text || '').split(/\r?\n/);
+    var c = 0;
+    for (var i = 0; i < lines.length; i++) {
+      var t = lines[i].trim();
+      if (!t || t.charAt(0) === '#') continue;
+      c++;
+    }
+    return c;
+  }
+
+  function formatUptime(sec) {
+    sec = parseInt(sec, 10) || 0;
+    if (sec <= 0) return '—';
+    var d = Math.floor(sec / 86400);
+    var h = Math.floor((sec % 86400) / 3600);
+    var m = Math.floor((sec % 3600) / 60);
+    var s = sec % 60;
+    if (d > 0) return d + 'д ' + h + 'ч';
+    if (h > 0) return h + 'ч ' + m + 'м';
+    if (m > 0) return m + 'м ' + s + 'с';
+    return s + 'с';
+  }
+
+  function setDirty(key, val) {
+    state.dirty[key] = !!val;
+    if (key === 'strat') $('stratDirty').classList.toggle('hidden', !val);
+    if (key === 'cfg') $('cfgDirty').classList.toggle('hidden', !val);
+  }
+
+  function switchTab(tab) {
+    state.currentTab = tab;
+    var btns = document.querySelectorAll('.nav-btn');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].classList.toggle('active', btns[i].getAttribute('data-tab') === tab);
+    }
+    var panels = document.querySelectorAll('.tab-panel');
+    for (var j = 0; j < panels.length; j++) {
+      panels[j].classList.toggle('active', panels[j].id === 'tab-' + tab);
+    }
+    if (tab === 'lists' && !$('listEditor').dataset.loaded) loadList(state.currentList);
+    if (tab === 'logs') {
+      loadLogs();
+      if (!$('configEditor').dataset.loaded) loadConfig();
+    }
+  }
+
+  function updatePresetVisibility() {
+    var mode = $('strategyMode').value;
+    $('presetField').classList.toggle('hidden', mode !== 'PRESET');
+    $('customField').classList.toggle('hidden', mode !== 'CUSTOM');
+  }
+
+  function updateStrategyDesc() {
+    var sel = $('selectedStrategy').value;
+    var desc = '';
+    for (var i = 0; i < state.strategies.length; i++) {
+      if (state.strategies[i].id === sel) {
+        desc = state.strategies[i].desc || '';
+        break;
+      }
+    }
+    $('strategyDesc').textContent = desc;
+  }
+
+  function renderStatus(data) {
+    state.lastStatus = data;
+    var pill = $('statusPill');
+    var pillText = $('statusPillText');
+    var heroState = $('heroState');
+    var heroMeta = $('heroMeta');
+
+    if (data.module_version) {
+      var mv = String(data.module_version);
+      $('app-ver').textContent = mv.charAt(0) === 'v' ? mv : 'v' + mv;
+    }
+    if (data.nfqws_version) $('coreVer').textContent = data.nfqws_version;
+
+    var running = !!data.running;
+    var desiredStopped = !!data.desired_stopped;
+    var wifiPaused = !!data.wifi_paused;
+    var mode = data.strategy_mode || 'SMART';
+    var strat = data.selected_strategy || '';
+    var hostMode = data.hostlist_mode || 'AUTO';
+    var hotspotOn = Number(data.hotspot_enabled) === 1;
+    var ipv6On = Number(data.ipv6_enabled) === 1;
+    var forceTcpOn = Number(data.force_tcp) === 1;
+    var forceTcpHsOn = Number(data.force_tcp_hotspot) === 1;
+    var ytWssizeOn = Number(data.youtube_wssize) === 1;
+    var udpGameOn = Number(data.udp_game_filter) === 1;
+    var wifiAutoOn = Number(data.wifi_direct_auto) === 1;
+    var tgWsOn = Number(data.telegram_ws) === 1;
+    var rxOn = Number(data.rxdesync) === 1;
+    var rxMode = data.rxdesync_mode || 'window_guard';
+    var quOn = Number(data.quic_upgrade) === 1;
+    var gkiFpOn = data.gki_fastpath == null ? true : (Number(data.gki_fastpath) === 1);
+    var gkiFpActive = Number(data.gki_fastpath_active) === 1;
+    var autoFoOn = Number(data.auto_failover) === 1;
+    var cb4 = Number(data.connbytes_v4) === 1;
+    var cb6 = Number(data.connbytes_v6) === 1;
+    var uidsStr = String(data.force_tcp_uids || '').trim();
+    var uidsCount = uidsStr ? uidsStr.split(/\s+/).length : 0;
+    var rssKb = parseInt(data.rss_kb, 10) || 0;
+    var nfqOut = parseInt(data.nfq_pkts_out, 10) || 0;
+    var nfqIn = parseInt(data.nfq_pkts_in, 10) || 0;
+
+    if (running) {
+      pill.className = 'pill ok';
+      pillText.textContent = 'Активен';
+      heroState.textContent = 'Обход работает';
+      heroMeta.textContent = 'PID ' + (data.pid || '—') + ' · Uptime ' + formatUptime(data.uptime_sec) + ' · ' + mode + (mode === 'PRESET' && strat ? ' (' + strat + ')' : '');
+    } else if (wifiPaused) {
+      pill.className = 'pill warn';
+      pillText.textContent = 'Пауза Wi-Fi';
+      heroState.textContent = 'Пауза (доверенный Wi-Fi)';
+      heroMeta.textContent = 'SSID: ' + (data.wifi_ssid || '—');
+    } else if (desiredStopped) {
+      pill.className = 'pill';
+      pillText.textContent = 'Остановлен';
+      heroState.textContent = 'Остановлен пользователем';
+      heroMeta.textContent = 'Флаг desired_stopped активен';
+    } else {
+      pill.className = 'pill err';
+      pillText.textContent = 'Не запущен';
+      heroState.textContent = 'Сервис не запущен';
+      heroMeta.textContent = 'Нажмите «Запустить» или «Сброс (unstick)»';
+    }
+
+    var badges = $('heroBadges');
+    badges.innerHTML = '';
+    function addBadge(text, cls) {
+      var sp = document.createElement('span');
+      sp.className = 'badge' + (cls ? ' ' + cls : '');
+      sp.textContent = text;
+      badges.appendChild(sp);
+    }
+    addBadge('Режим: ' + mode);
+    if (mode === 'PRESET' && strat) addBadge(strat);
+    addBadge('Hostlist: ' + hostMode);
+    addBadge('Hotspot: ' + (hotspotOn ? 'ВКЛ' : 'ВЫКЛ'), hotspotOn ? 'ok' : '');
+    addBadge('IPv6: ' + (ipv6On ? 'ВКЛ' : 'ВЫКЛ'));
+    addBadge('FORCE_TCP: ' + (forceTcpOn ? (data.force_tcp_scope || 'on') : 'ВЫКЛ'), forceTcpOn ? 'ok' : '');
+    addBadge('connbytes v4: ' + (cb4 ? 'да' : 'нет'), cb4 ? 'ok' : 'warn');
+    if (ipv6On) addBadge('connbytes v6: ' + (cb6 ? 'да' : 'нет'), cb6 ? 'ok' : 'warn');
+    if (ytWssizeOn) addBadge('YT wssize', 'ok');
+    if (udpGameOn) addBadge('UDP Game', 'ok');
+    if (wifiAutoOn) addBadge('Wi-Fi Auto', 'ok');
+    if (tgWsOn) addBadge('TG WS', 'ok');
+    if (rxOn) addBadge('rxdesync: ' + rxMode, 'ok');
+    if (quOn) addBadge('QUIC v2', 'ok');
+    if (gkiFpActive) addBadge('GKI fastpath', 'ok');
+    if (autoFoOn) addBadge('Self-Heal', 'ok');
+    if (data.bypass_gid) addBadge('GID: ' + data.bypass_gid);
+
+    var broadCount = parseInt(data.broad_user_domains, 10) || 0;
+    var broadBanner = $('broadBanner');
+    if (broadCount > 0) {
+      $('broadBannerText').textContent = 'В user.list найдены широкие домены (' + broadCount + ' шт.: google.com, cloudflare.com и др.). Рекомендуется очистить.';
+      broadBanner.classList.remove('hidden');
+    } else {
+      broadBanner.classList.add('hidden');
+    }
+
+    var foBanner = $('failoverBanner');
+    if (data.last_failover) {
+      foBanner.textContent = 'Последнее автопереключение: ' + data.last_failover;
+      foBanner.classList.remove('hidden');
+    } else {
+      foBanner.classList.add('hidden');
+    }
+
+    var counts = data.lists || {};
+    $('mUser').textContent = counts.user != null ? counts.user : '0';
+    $('mExclude').textContent = counts.exclude != null ? counts.exclude : '0';
+    $('mAuto').textContent = counts.auto != null ? counts.auto : '0';
+    $('mDomMap').textContent = data.domain_strategies_count != null ? data.domain_strategies_count : '0';
+    $('mRss').textContent = rssKb > 0 ? (rssKb / 1024).toFixed(1) + ' МБ' : '—';
+    $('mNfqOut').textContent = String(nfqOut);
+    $('mNfqIn').textContent = String(nfqIn);
+    $('mIpset').textContent = counts.ipset != null ? counts.ipset : '0';
+    $('mIpsetExcl').textContent = counts.ipset_exclude != null ? counts.ipset_exclude : '0';
+    $('mUids').textContent = String(uidsCount);
+
+    if (!state.dirty.strat) {
+      $('strategyMode').value = mode;
+      if (strat && $('selectedStrategy').querySelector('option[value="' + strat + '"]')) {
+        $('selectedStrategy').value = strat;
+      }
+      $('hostlistMode').value = hostMode;
+      $('customArgs').value = data.custom_args || '';
+      updatePresetVisibility();
+      updateStrategyDesc();
+    }
+
+    if (!state.dirty.opts) {
+      $('optHotspot').checked = hotspotOn;
+      $('optForceTcp').checked = forceTcpOn;
+      $('optForceTcpHotspot').checked = forceTcpHsOn;
+      $('optIpv6').checked = ipv6On;
+      $('optYtWssize').checked = ytWssizeOn;
+      $('optUdpGame').checked = udpGameOn;
+      $('optWifiDirect').checked = wifiAutoOn;
+      $('optTelegramWs').checked = tgWsOn;
+      $('optRxdesync').checked = rxOn;
+      $('optRxdesyncMode').value = rxMode;
+      $('optQuicUpgrade').checked = quOn;
+      $('optGkiFastpath').checked = gkiFpOn;
+      $('optAutoFailover').checked = autoFoOn;
+      if (data.log_level != null) $('optLogLevel').value = String(data.log_level);
+      if (data.log_max_kb != null) $('optLogMaxKb').value = String(data.log_max_kb);
+      if (data.force_tcp_watch_interval != null) $('optWatchInterval').value = String(data.force_tcp_watch_interval);
+      if (data.auto_failover_interval != null) $('optAutoFoInterval').value = String(data.auto_failover_interval);
+      if (data.auto_failover_cooldown != null) $('optAutoFoCooldown').value = String(data.auto_failover_cooldown);
+    }
+  }
+
+  function updateStatus() {
+    if (state.inFlightStatus || document.hidden) return Promise.resolve();
+    state.inFlightStatus = true;
+    return control(['json-status'], 15000).then(function (res) {
+      if (res.code !== 0) {
+        showBanner('Ошибка status: ' + errText(res), 'err');
+        return;
+      }
+      var data;
+      try {
+        data = JSON.parse(res.stdout);
+      } catch (e) {
+        showBanner('Невалидный JSON от nfqws2-control: ' + e.message, 'err');
+        return;
+      }
+      showBanner('');
+      renderStatus(data);
+    }).finally(function () {
+      state.inFlightStatus = false;
+    });
+  }
+
+  function loadStrategies() {
+    return control(['list-strategies'], 15000).then(function (res) {
+      if (res.code !== 0) return;
+      var arr;
+      try { arr = JSON.parse(res.stdout); } catch (_) { return; }
+      if (!Array.isArray(arr)) return;
+      state.strategies = arr;
+      var sel = $('selectedStrategy');
+      var prev = sel.value;
+      sel.innerHTML = '';
+      for (var i = 0; i < arr.length; i++) {
+        var s = arr[i];
+        var opt = document.createElement('option');
+        opt.value = s.id;
+        opt.textContent = s.id + ' — ' + (s.name || s.id) + (s.direct ? ' [DIRECT]' : '');
+        sel.appendChild(opt);
+      }
+      if (state.lastStatus && state.lastStatus.selected_strategy) sel.value = state.lastStatus.selected_strategy;
+      else if (prev) sel.value = prev;
+      updateStrategyDesc();
+    });
+  }
+
+  function uploadContent(kind, targetName, text) {
+    var b64 = b64EncodeUtf8(text);
+    if (b64.length <= CHUNK_SIZE) {
+      if (kind === 'config') return control(['save-config-b64', b64], 30000);
+      return control(['save-list-b64', targetName, b64], 30000);
+    }
+    // Chunked upload avoids ARG_MAX ("Argument list too long")
+    var token = 'u' + Date.now() + '_' + Math.floor(Math.random() * 100000);
+    return control(['upload-begin', token], 15000).then(function (res) {
+      if (res.code !== 0) return res;
+      var idx = 0;
+      function sendNext() {
+        if (idx >= b64.length) {
+          if (kind === 'config') return control(['upload-commit-config', token], 30000);
+          return control(['upload-commit-list', token, targetName], 30000);
+        }
+        var part = b64.slice(idx, idx + CHUNK_SIZE);
+        idx += CHUNK_SIZE;
+        return control(['upload-chunk', token, part], 20000).then(function (r) {
+          if (r.code !== 0) return r;
+          return sendNext();
+        });
+      }
+      return sendNext();
+    });
+  }
+
+  function renderAutoInteractive() {
+    var box = $('autoInteractive');
+    var q = ($('listSearch').value || '').trim().toLowerCase();
+    var lines = String(state.currentListRaw || '').split(/\r?\n/);
+    var domains = [];
+    for (var i = 0; i < lines.length; i++) {
+      var d = lines[i].trim();
+      if (!d || d.charAt(0) === '#') continue;
+      if (q && d.toLowerCase().indexOf(q) === -1) continue;
+      domains.push(d);
+    }
+    box.innerHTML = '';
+    if (!domains.length) {
+      var empty = document.createElement('div');
+      empty.style.cssText = 'padding:8px;font-size:12px;color:var(--muted);';
+      empty.textContent = q ? 'Совпадений не найдено.' : 'auto.list пуст.';
+      box.appendChild(empty);
+      return;
+    }
+    for (var j = 0; j < domains.length; j++) {
+      (function (dom) {
+        var row = document.createElement('div');
+        row.className = 'auto-row';
+        var label = document.createElement('span');
+        label.className = 'auto-domain';
+        label.textContent = dom;
+        var acts = document.createElement('div');
+        acts.className = 'auto-actions';
+        var bEx = document.createElement('button');
+        bEx.type = 'button';
+        bEx.className = 'btn small warn';
+        bEx.textContent = 'В exclude';
+        bEx.addEventListener('click', function () {
+          bEx.disabled = true;
+          control(['exclude-from-auto', dom], 15000).then(function (r) {
+            if (r.code !== 0) { showToast(errText(r), 'err'); bEx.disabled = false; return; }
+            showToast(dom + ' перенесён в exclude.list', 'ok');
+            loadList('auto');
+            updateStatus();
+          });
+        });
+        var bDel = document.createElement('button');
+        bDel.type = 'button';
+        bDel.className = 'btn small err';
+        bDel.textContent = 'Уд.';
+        bDel.addEventListener('click', function () {
+          bDel.disabled = true;
+          control(['remove-from-auto', dom], 15000).then(function (r) {
+            if (r.code !== 0) { showToast(errText(r), 'err'); bDel.disabled = false; return; }
+            showToast(dom + ' удалён из auto.list', 'ok');
+            loadList('auto');
+            updateStatus();
+          });
+        });
+        acts.appendChild(bEx);
+        acts.appendChild(bDel);
+        row.appendChild(label);
+        row.appendChild(acts);
+        box.appendChild(row);
+      })(domains[j]);
+    }
+  }
+
+  function renderDomainMap() {
+    var box = $('autoInteractive');
+    var bucketsEl = $('domainBuckets');
+    var data = state.domainMap || { entries: [], counts: {} };
+    var c = data.counts || {};
+    bucketsEl.innerHTML = '';
+    var bdefs = [
+      ['GGC #1', c.smart_yt_ggc_1], ['GGC #2', c.smart_yt_ggc_2], ['GGC #3', c.smart_yt_ggc_3], ['GGC #4', c.smart_yt_ggc_4],
+      ['TLS #1', c.smart_tls_1], ['TLS #2', c.smart_tls_2], ['TLS #3', c.smart_tls_3], ['TLS #4', c.smart_tls_4],
+      ['QUIC #1', c.smart_quic_1], ['QUIC #2', c.smart_quic_2], ['QUIC #3', c.smart_quic_3], ['QUIC #4', c.smart_quic_4],
+      ['UDP #1', c.smart_udp_1], ['UDP #2', c.smart_udp_2]
+    ];
+    for (var bi = 0; bi < bdefs.length; bi++) {
+      var val = bdefs[bi][1] || 0;
+      if (val > 0 || bi < 4) {
+        var sp = document.createElement('span');
+        sp.className = 'badge' + (val > 0 ? ' ok' : '');
+        sp.textContent = bdefs[bi][0] + ': ' + val;
+        bucketsEl.appendChild(sp);
+      }
+    }
+    bucketsEl.classList.remove('hidden');
+
+    var q = ($('listSearch').value || '').trim().toLowerCase();
+    var arr = Array.isArray(data.entries) ? data.entries : [];
+    var filtered = [];
+    for (var i = 0; i < arr.length; i++) {
+      var it = arr[i];
+      if (!q || (it.domain || '').toLowerCase().indexOf(q) !== -1 || (it.profile || '').toLowerCase().indexOf(q) !== -1) {
+        filtered.push(it);
+      }
+    }
+    box.innerHTML = '';
+    $('listMeta').textContent = arr.length + ' доменов';
+    if (!filtered.length) {
+      var empty = document.createElement('div');
+      empty.style.cssText = 'padding:8px;font-size:12px;color:var(--muted);';
+      empty.textContent = q ? 'Совпадений не найдено.' : 'Память доменов пока пуста — она заполняется автоматически при работе SMART.';
+      box.appendChild(empty);
+      return;
+    }
+    for (var j = 0; j < filtered.length; j++) {
+      (function (entry) {
+        var row = document.createElement('div');
+        row.className = 'auto-row';
+        var info = document.createElement('div');
+        info.className = 'auto-domain';
+        info.textContent = entry.domain + ' ';
+        var tag = document.createElement('span');
+        tag.style.cssText = 'color:var(--muted);font-size:11px;';
+        tag.textContent = '(' + entry.profile + ' #' + entry.strategy + (entry.cooln ? ' · backoff ' + entry.cooln : '') + ')';
+        info.appendChild(tag);
+
+        var acts = document.createElement('div');
+        acts.className = 'auto-actions';
+        var maxS = (entry.profile === 'smart_yt_ggc' || entry.profile === 'smart_tls' || entry.profile === 'smart_quic') ? 4 : 2;
+        for (var s = 1; s <= maxS; s++) {
+          (function (sNum) {
+            var bs = document.createElement('button');
+            bs.type = 'button';
+            bs.className = 'btn small' + (entry.strategy === sNum ? ' primary' : '');
+            bs.textContent = String(sNum);
+            bs.style.padding = '4px 7px';
+            bs.disabled = (entry.strategy === sNum);
+            bs.addEventListener('click', function () {
+              bs.disabled = true;
+              control(['set-domain-strategy', entry.profile, entry.domain, String(sNum)], 25000).then(function (r) {
+                if (r.code !== 0) { showToast(errText(r), 'err'); return; }
+                showToast(entry.domain + ' перенесён в ' + entry.profile + ' #' + sNum, 'ok');
+                loadList('domain_map');
+                updateStatus();
+              });
+            });
+            acts.appendChild(bs);
+          })(s);
+        }
+        if (entry.profile === 'smart_yt_ggc' || entry.profile === 'smart_tls') {
+          var bProbe = document.createElement('button');
+          bProbe.type = 'button';
+          bProbe.className = 'btn small' + (entry.cooln ? ' warn' : '');
+          bProbe.textContent = 'Подбор';
+          bProbe.title = 'Проверить слоты 1..4 для ' + entry.domain + ' и закрепить лучший';
+          bProbe.style.padding = '4px 7px';
+          bProbe.addEventListener('click', function () {
+            $('probeDomainInput').value = entry.domain;
+            switchTab('home');
+            runProbeDomain(entry.domain);
+          });
+          acts.appendChild(bProbe);
+        }
+        var bDel = document.createElement('button');
+        bDel.type = 'button';
+        bDel.className = 'btn small err';
+        bDel.textContent = '×';
+        bDel.style.padding = '4px 7px';
+        bDel.addEventListener('click', function () {
+          bDel.disabled = true;
+          control(['remove-domain-strategy', entry.profile, entry.domain], 20000).then(function (r) {
+            if (r.code !== 0) { showToast(errText(r), 'err'); return; }
+            showToast('Сброшено: ' + entry.domain, 'ok');
+            loadList('domain_map');
+            updateStatus();
+          });
+        });
+        acts.appendChild(bDel);
+        row.appendChild(info);
+        row.appendChild(acts);
+        box.appendChild(row);
+      })(filtered[j]);
+    }
+  }
+
+  function applyListFilter() {
+    if (state.currentList === 'domain_map') {
+      renderDomainMap();
+      return;
+    }
+    if (state.currentList === 'auto') {
+      renderAutoInteractive();
+      return;
+    }
+    var q = ($('listSearch').value || '').trim().toLowerCase();
+    if (!q) {
+      $('listEditor').readOnly = false;
+      $('btnSaveList').disabled = false;
+      if ($('listEditor').dataset.filtered === '1') {
+        $('listEditor').value = state.currentListRaw;
+        $('listEditor').dataset.filtered = '0';
+      }
+      return;
+    }
+    // Preserve raw edits if user filtered after editing
+    if ($('listEditor').dataset.filtered !== '1') {
+      state.currentListRaw = $('listEditor').value;
+    }
+    var lines = String(state.currentListRaw || '').split(/\r?\n/);
+    var out = [];
+    for (var i = 0; i < lines.length; i++) {
+      if (lines[i].toLowerCase().indexOf(q) !== -1) out.push(lines[i]);
+    }
+    $('listEditor').value = out.join('\n');
+    $('listEditor').readOnly = true;
+    $('btnSaveList').disabled = true;
+    $('listEditor').dataset.filtered = '1';
+  }
+
+  function loadList(name) {
+    state.currentList = name;
+    var chips = document.querySelectorAll('#listChips .chip');
+    for (var i = 0; i < chips.length; i++) {
+      chips[i].classList.toggle('active', chips[i].getAttribute('data-list') === name);
+    }
+    $('listHint').textContent = LIST_HINTS[name] || '';
+    $('btnClearAuto').classList.toggle('hidden', name !== 'auto');
+    $('btnClearDomMap').classList.toggle('hidden', name !== 'domain_map');
+    $('domainBuckets').classList.toggle('hidden', name !== 'domain_map');
+    var isInteractive = (name === 'auto' || name === 'domain_map');
+    $('autoInteractive').classList.toggle('hidden', !isInteractive);
+    $('listEditor').classList.toggle('hidden', isInteractive);
+    $('listEditor').readOnly = isInteractive;
+    $('listEditor').dataset.filtered = '0';
+    $('btnSaveList').disabled = isInteractive;
+
+    if (name === 'domain_map') {
+      return control(['get-domain-strategies'], 20000).then(function (res) {
+        if (res.code !== 0) {
+          showToast(errText(res, 'Не удалось загрузить память доменов'), 'err');
+          return;
+        }
+        try {
+          state.domainMap = JSON.parse(res.stdout);
+        } catch (e) {
+          showToast('Невалидный JSON памяти доменов', 'err');
+          return;
+        }
+        $('listEditor').dataset.loaded = name;
+        setDirty('list', false);
+        renderDomainMap();
+      });
+    }
+
+    return control(['get-list-b64', name + '.list'], 20000).then(function (res) {
+      if (res.code !== 0) {
+        showToast(errText(res, 'Не удалось прочитать список'), 'err');
+        return;
+      }
+      var text = '';
+      try { text = b64DecodeUtf8(res.stdout); } catch (e) { showToast('Ошибка декодирования base64', 'err'); return; }
+      state.currentListRaw = text;
+      $('listEditor').value = text;
+      $('listEditor').dataset.loaded = name;
+      setDirty('list', false);
+      $('listMeta').textContent = countEffectiveLines(text) + ' записей';
+      if (name === 'auto') renderAutoInteractive();
+      else applyListFilter();
+    });
+  }
+
+  function saveCurrentList() {
+    var name = state.currentList;
+    if (name === 'auto') return;
+    var btn = $('btnSaveList');
+    btn.disabled = true;
+    var text = $('listEditor').value;
+    uploadContent('list', name + '.list', text).then(function (res) {
+      if (res.code !== 0) {
+        showToast(errText(res, 'Ошибка сохранения списка'), 'err');
+        return;
+      }
+      state.currentListRaw = text;
+      setDirty('list', false);
+      $('listMeta').textContent = countEffectiveLines(text) + ' записей';
+      showToast('Список ' + name + '.list сохранён', 'ok');
+      updateStatus();
+    }).finally(function () {
+      btn.disabled = (state.currentList === 'auto' || $('listEditor').dataset.filtered === '1');
+    });
+  }
+
+  function loadConfig() {
+    return control(['get-config-b64'], 20000).then(function (res) {
+      if (res.code !== 0) {
+        showToast(errText(res, 'Не удалось прочитать конфиг'), 'err');
+        return;
+      }
+      try {
+        $('configEditor').value = b64DecodeUtf8(res.stdout);
+        $('configEditor').dataset.loaded = '1';
+        setDirty('cfg', false);
+      } catch (_) {
+        showToast('Ошибка декодирования конфига', 'err');
+      }
+    });
+  }
+
+  function saveConfig() {
+    var btn = $('btnSaveConfig');
+    btn.disabled = true;
+    uploadContent('config', '', $('configEditor').value).then(function (res) {
+      if (res.code !== 0) {
+        showToast(errText(res, 'Ошибка сохранения конфига'), 'err');
+        return;
+      }
+      setDirty('cfg', false);
+      setDirty('strat', false);
+      setDirty('opts', false);
+      showToast('Конфиг nfqws2.conf сохранён', 'ok');
+      updateStatus();
+    }).finally(function () {
+      btn.disabled = false;
+    });
+  }
+
+  function loadLogs() {
+    return control(['get-logs', '250'], 15000).then(function (res) {
+      if (res.code !== 0) {
+        $('logOut').textContent = 'Ошибка чтения логов: ' + errText(res);
+        return;
+      }
+      var text = (res.stdout || '').trim();
+      var el = $('logOut');
+      el.textContent = text || '(лог пуст)';
+      el.scrollTop = el.scrollHeight;
+    });
+  }
+
+  function runServiceAction(action, label) {
+    showToast(label + '...', '');
+    return control([action], 45000).then(function (res) {
+      if (res.code !== 0) {
+        showToast(errText(res, 'Ошибка: ' + action), 'err');
+        return;
+      }
+      showToast(label + ': готово', 'ok');
+      return updateStatus();
+    });
+  }
+
+  function applyStrategy() {
+    var mode = $('strategyMode').value;
+    var strat = $('selectedStrategy').value;
+    var hostMode = $('hostlistMode').value;
+    var custom = $('customArgs').value;
+    var btn = $('btnApplyStrategy');
+    btn.disabled = true;
+    showToast('Сохранение стратегии...', '');
+
+    control(['set-strategy-mode', mode], 15000)
+      .then(function (r0) {
+        if (r0.code !== 0) throw new Error(errText(r0, 'Ошибка set-strategy-mode'));
+        if (strat) return control(['set-strategy', strat], 15000);
+        return { code: 0 };
+      })
+      .then(function (r1) {
+        if (r1.code !== 0) throw new Error(errText(r1, 'Ошибка set-strategy'));
+        return control(['set-hostlist-mode', hostMode], 15000);
+      })
+      .then(function (r2) {
+        if (r2.code !== 0) throw new Error(errText(r2, 'Ошибка set-hostlist-mode'));
+        if (mode === 'CUSTOM' || custom !== ((state.lastStatus && state.lastStatus.custom_args) || '')) {
+          return control(['set-custom-args-b64', custom ? b64EncodeUtf8(custom) : ''], 15000);
+        }
+        return { code: 0 };
+      })
+      .then(function (r3) {
+        if (r3.code !== 0) throw new Error(errText(r3, 'Ошибка сохранения NFQWS_ARGS_CUSTOM'));
+        return control(['restart'], 45000);
+      })
+      .then(function (r4) {
+        if (r4.code !== 0) throw new Error(errText(r4, 'Ошибка restart'));
+        setDirty('strat', false);
+        showToast('Стратегия применена', 'ok');
+        return updateStatus();
+      })
+      .catch(function (e) {
+        showToast(e.message || String(e), 'err');
+      })
+      .finally(function () {
+        btn.disabled = false;
+      });
+  }
+
+  function bindBoolToggle(id, key) {
+    $(id).addEventListener('change', function () {
+      var val = this.checked ? '1' : '0';
+      var el = this;
+      el.disabled = true;
+      control(['set-bool', key, val], 15000).then(function (res) {
+        if (res.code !== 0) {
+          el.checked = !el.checked;
+          showToast(errText(res, 'Ошибка сохранения ' + key), 'err');
+          return;
+        }
+        showToast(key + '=' + val + ' (нажмите Перезапустить/Reload)', 'ok');
+      }).finally(function () {
+        el.disabled = false;
+      });
+    });
+  }
+
+  function saveTuning() {
+    var btn = $('btnSaveTuning');
+    btn.disabled = true;
+    var level = $('optLogLevel').value;
+    var maxKb = $('optLogMaxKb').value;
+    var watch = $('optWatchInterval').value;
+    var foInt = $('optAutoFoInterval').value;
+    var foCool = $('optAutoFoCooldown').value;
+    var rxMode = $('optRxdesyncMode').value;
+    control(['set-config-key', 'LOG_LEVEL', level], 15000)
+      .then(function (r1) {
+        if (r1.code !== 0) throw new Error(errText(r1));
+        return control(['set-config-key', 'LOG_MAX_KB', maxKb], 15000);
+      })
+      .then(function (r2) {
+        if (r2.code !== 0) throw new Error(errText(r2));
+        return control(['set-config-key', 'FORCE_TCP_WATCH_INTERVAL', watch], 15000);
+      })
+      .then(function (r3) {
+        if (r3.code !== 0) throw new Error(errText(r3));
+        return control(['set-config-key', 'AUTO_FAILOVER_INTERVAL', foInt], 15000);
+      })
+      .then(function (r4) {
+        if (r4.code !== 0) throw new Error(errText(r4));
+        return control(['set-config-key', 'AUTO_FAILOVER_COOLDOWN', foCool], 15000);
+      })
+      .then(function (r5) {
+        if (r5.code !== 0) throw new Error(errText(r5));
+        return control(['set-config-key', 'RXDESYNC_MODE', rxMode], 15000);
+      })
+      .then(function (r6) {
+        if (r6.code !== 0) throw new Error(errText(r6));
+        setDirty('opts', false);
+        showToast('Параметры сохранены', 'ok');
+      })
+      .catch(function (e) {
+        showToast(e.message || String(e), 'err');
+      })
+      .finally(function () {
+        btn.disabled = false;
+      });
+  }
+
+  var lastGgcHost = '';
+  var probeDomainInFlight = false;
+
+  function runProbeDomain(domainOverride) {
+    if (probeDomainInFlight) {
+      showToast('Подбор уже выполняется...', 'warn');
+      return;
+    }
+    var inp = $('probeDomainInput');
+    var dom = (domainOverride !== undefined ? String(domainOverride) : String(inp.value || '')).trim();
+    if (!dom) {
+      showToast('Укажите домен (например, googlevideo.com)', 'warn');
+      inp.focus();
+      return;
+    }
+    inp.value = dom;
+    var btn = $('btnProbeDomain');
+    var box = $('probeResults');
+    var qbox = $('quicBox');
+    probeDomainInFlight = true;
+    btn.disabled = true;
+    qbox.classList.add('hidden');
+    box.textContent = 'Перебор слотов SMART для ' + dom + ' (обычно 40–60 сек)...';
+    control(['probe-domain', dom, '--apply'], 180000).then(function (res) {
+      var data;
+      try { data = JSON.parse(res.stdout); } catch (e) {
+        box.textContent = 'Ошибка подбора: ' + errText(res);
+        return;
+      }
+      if (data.error) {
+        box.textContent = 'Ошибка: ' + data.error;
+        showToast(data.error, 'err');
+        return;
+      }
+      box.innerHTML = '';
+      var hdr = document.createElement('div');
+      hdr.style.cssText = 'margin-bottom:8px;font-size:12px;color:var(--text);';
+      hdr.textContent = (data.host || dom) + ' -> ' + (data.profile || '') + ' (ключ: ' + (data.key || '') + ')';
+      box.appendChild(hdr);
+      var rows = Array.isArray(data.results) ? data.results : [];
+      for (var i = 0; i < rows.length; i++) {
+        var r = rows[i];
+        var isBest = data.best_strategy && r.strategy === data.best_strategy;
+        var row = document.createElement('div');
+        row.className = 'probe-row';
+        var left = document.createElement('div');
+        left.className = 'probe-host';
+        var dot = document.createElement('span');
+        dot.className = 'probe-dot ' + (r.ok ? 'ok' : 'err');
+        var lbl = document.createElement('span');
+        lbl.textContent = '#' + r.strategy + ' ' + (r.label || '') + (isBest ? ' [лучший]' : '');
+        left.appendChild(dot);
+        left.appendChild(lbl);
+        var right = document.createElement('div');
+        right.className = 'probe-detail';
+        var msTxt = r.ms ? ' · ' + r.ms + ' мс' : '';
+        var detail = r.ok ? ('HTTP ' + r.code) : (r.dpi_class || 'fail');
+        right.textContent = detail + msTxt;
+        row.appendChild(left);
+        row.appendChild(right);
+        box.appendChild(row);
+      }
+      var foot = document.createElement('div');
+      foot.style.cssText = 'margin-top:8px;font-size:12px;';
+      if (data.ok && data.best_strategy) {
+        foot.style.color = 'var(--ok)';
+        foot.textContent = (data.applied ? 'Закреплён ' : 'Найден ') + '#' + data.best_strategy + ' (' + (data.best_label || '') + ', ' + data.best_ms + ' мс).';
+        showToast('Закреплён ' + data.profile + ' #' + data.best_strategy + ' для ' + data.key, 'ok');
+        updateStatus();
+        if (currentList === 'domain_map') loadList('domain_map');
+      } else {
+        foot.style.color = 'var(--warn)';
+        foot.textContent = data.hint || 'Рабочая стратегия не найдена.';
+        showToast('Подбор не нашёл рабочий слот', 'warn');
+      }
+      box.appendChild(foot);
+    }).finally(function () {
+      probeDomainInFlight = false;
+      btn.disabled = false;
+    });
+  }
+
+  function runDpiDiagnose() {
+    var btn = $('btnDpiDiag');
+    var box = $('probeResults');
+    var qbox = $('quicBox');
+    var gbox = $('ggcBox');
+    btn.disabled = true;
+    qbox.classList.add('hidden');
+    gbox.classList.add('hidden');
+    box.textContent = 'Поиск YouTube GGC, проверка хостов и QUIC (UDP/443)...';
+    control(['dpi-diagnose'], 90000).then(function (res) {
+      if (res.code !== 0) {
+        box.textContent = 'Ошибка диагностики: ' + errText(res);
+        return;
+      }
+      var data;
+      try { data = JSON.parse(res.stdout); } catch (e) {
+        box.textContent = 'Невалидный ответ: ' + res.stdout;
+        return;
+      }
+      var items = Array.isArray(data.hosts) ? data.hosts : [];
+      var ggcFailed = false;
+      for (var g = 0; g < items.length; g++) {
+        if (items[g].is_ggc && !items[g].ok) ggcFailed = true;
+      }
+      if (data.ggc && data.ggc.host) {
+        lastGgcHost = data.ggc.host;
+        gbox.innerHTML = '';
+        var gl = document.createElement('span');
+        gl.style.cssText = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:11px;';
+        var cl = data.ggc.cluster ? ' (' + data.ggc.cluster + ')' : '';
+        var sr = data.ggc.source === 'cache' ? ' [кэш]' : '';
+        gl.textContent = 'YouTube GGC: ' + data.ggc.host + cl + sr;
+        var gb = document.createElement('button');
+        gb.type = 'button';
+        gb.className = 'btn small ' + (ggcFailed ? 'warn' : '');
+        gb.textContent = 'Подобрать для GGC';
+        gb.addEventListener('click', function () {
+          runProbeDomain(lastGgcHost);
+        });
+        gbox.appendChild(gl);
+        gbox.appendChild(gb);
+        gbox.classList.remove('hidden');
+      }
+      if (data.quic) {
+        qbox.innerHTML = '';
+        var ql = document.createElement('span');
+        ql.textContent = 'QUIC (' + (data.quic.method || '—') + ')';
+        var qr = document.createElement('span');
+        qr.className = 'badge ' + (data.quic.ok ? 'ok' : 'warn');
+        qr.textContent = data.quic.status || (data.quic.ok ? 'OK' : 'FAIL');
+        qbox.appendChild(ql);
+        qbox.appendChild(qr);
+        qbox.classList.remove('hidden');
+      }
+      if (!items.length) {
+        box.textContent = 'Нет хостов для проверки (lists/probe_hosts.list пуст).';
+        return;
+      }
+      box.innerHTML = '';
+      var okCount = 0;
+      for (var i = 0; i < items.length; i++) {
+        var it = items[i];
+        if (it.ok) okCount++;
+        var row = document.createElement('div');
+        row.className = 'probe-row';
+        var left = document.createElement('div');
+        left.className = 'probe-host';
+        var dot = document.createElement('span');
+        dot.className = 'probe-dot ' + (it.ok ? 'ok' : 'err');
+        var host = document.createElement('span');
+        host.textContent = (it.host || '') + (it.is_ggc ? ' [GGC]' : '');
+        left.appendChild(dot);
+        left.appendChild(host);
+        var right = document.createElement('div');
+        right.className = 'probe-detail';
+        var ms = it.ms ? ' · ' + it.ms + ' мс' : '';
+        var cls = it.dpi_class && it.dpi_class !== 'ok' ? ' [' + it.dpi_class + ']' : '';
+        right.textContent = (it.status || (it.ok ? 'OK' : 'FAIL')) + cls + ms;
+        row.appendChild(left);
+        row.appendChild(right);
+        box.appendChild(row);
+      }
+      var sum = document.createElement('div');
+      sum.style.cssText = 'margin-top:8px;font-size:12px;color:var(--muted);';
+      sum.textContent = 'Доступно: ' + okCount + ' из ' + items.length + (ggcFailed ? ' — нажмите «Подобрать для GGC»!' : '');
+      box.appendChild(sum);
+    }).finally(function () {
+      btn.disabled = false;
+    });
+  }
+
+  function runAutoSelect() {
+    var btn = $('btnAutoSelect');
+    var box = $('probeResults');
+    var qbox = $('quicBox');
+    btn.disabled = true;
+    qbox.classList.add('hidden');
+    box.textContent = 'Идёт перебор стратегий (до 60–90 сек)...';
+    control(['auto-select', '--apply'], 180000).then(function (res) {
+      var data;
+      try { data = JSON.parse(res.stdout); } catch (e) {
+        box.textContent = 'Ошибка автоподбора: ' + errText(res);
+        return;
+      }
+      box.innerHTML = '';
+      var arr = Array.isArray(data.results) ? data.results : [];
+      for (var i = 0; i < arr.length; i++) {
+        var it = arr[i];
+        var ok = it.total > 0 && it.score > 0;
+        var row = document.createElement('div');
+        row.className = 'probe-row';
+        var left = document.createElement('div');
+        left.className = 'probe-host';
+        var dot = document.createElement('span');
+        dot.className = 'probe-dot ' + (it.candidate === data.best && data.applied ? 'ok' : (ok ? 'ok' : 'err'));
+        var nm = document.createElement('span');
+        nm.textContent = it.candidate + (it.candidate === data.best && data.applied ? ' (выбрана)' : '');
+        left.appendChild(dot);
+        left.appendChild(nm);
+        var right = document.createElement('div');
+        right.className = 'probe-detail';
+        right.textContent = it.score + ' / ' + it.total;
+        row.appendChild(left);
+        row.appendChild(right);
+        box.appendChild(row);
+      }
+      var sum = document.createElement('div');
+      sum.style.cssText = 'margin-top:8px;font-size:12px;color:var(--muted);';
+      if (data.applied && data.best) {
+        sum.textContent = 'Применена стратегия: ' + data.best + ' (' + data.score + '/' + data.total + ')';
+        showToast('Автоподбор выбрал ' + data.best, 'ok');
+      } else {
+        sum.textContent = 'Рабочая стратегия не найдена, исходные настройки сохранены.';
+        showToast('Рабочая стратегия не найдена', 'err');
+      }
+      box.appendChild(sum);
+      updateStatus();
+    }).finally(function () {
+      btn.disabled = false;
+    });
+  }
+
+  function runDeepCheck() {
+    var btn = $('btnDeepCheck');
+    var box = $('probeResults');
+    var qbox = $('quicBox');
+    btn.disabled = true;
+    qbox.classList.add('hidden');
+    box.textContent = 'Глубокий подбор параметров (8 комбинаций, до 60–90 сек)...';
+    control(['deep-check'], 240000).then(function (res) {
+      var data;
+      try { data = JSON.parse(res.stdout); } catch (e) {
+        box.textContent = 'Ошибка глубокого подбора: ' + errText(res);
+        return;
+      }
+      box.innerHTML = '';
+      var arr = Array.isArray(data.results) ? data.results : [];
+      for (var i = 0; i < arr.length; i++) {
+        var it = arr[i];
+        var ok = it.total > 0 && it.score > 0;
+        var row = document.createElement('div');
+        row.className = 'probe-row';
+        var left = document.createElement('div');
+        left.className = 'probe-host';
+        var dot = document.createElement('span');
+        dot.className = 'probe-dot ' + (ok ? 'ok' : 'err');
+        var nm = document.createElement('span');
+        nm.textContent = it.label || ('combo_' + (i + 1));
+        left.appendChild(dot);
+        left.appendChild(nm);
+        var right = document.createElement('div');
+        right.className = 'probe-detail';
+        right.textContent = it.score + ' / ' + it.total;
+        row.appendChild(left);
+        row.appendChild(right);
+        box.appendChild(row);
+      }
+      if (data.best_score > 0 && data.best_args) {
+        var winWrap = document.createElement('div');
+        winWrap.style.cssText = 'margin-top:10px;padding:8px;background:var(--bg-elev);border:1px solid var(--border);border-radius:10px;';
+        var winTxt = document.createElement('div');
+        winTxt.style.cssText = 'font-size:12px;margin-bottom:6px;';
+        winTxt.textContent = 'Лучшая комбинация: ' + data.best_label + ' (' + data.best_score + '/' + data.total + ')';
+        var winCode = document.createElement('div');
+        winCode.style.cssText = 'font-family:var(--font-mono);font-size:11px;color:var(--muted);word-break:break-all;margin-bottom:8px;';
+        winCode.textContent = data.best_args;
+        var applyBtn = document.createElement('button');
+        applyBtn.type = 'button';
+        applyBtn.className = 'btn small primary';
+        applyBtn.textContent = 'Применить как CUSTOM';
+        applyBtn.addEventListener('click', function () {
+          applyBtn.disabled = true;
+          control(['set-custom-args-b64', b64EncodeUtf8(data.best_args)], 15000)
+            .then(function (r1) { if (r1.code !== 0) throw new Error(errText(r1)); return control(['set-strategy-mode', 'CUSTOM'], 15000); })
+            .then(function (r2) { if (r2.code !== 0) throw new Error(errText(r2)); return control(['restart'], 45000); })
+            .then(function (r3) {
+              if (r3.code !== 0) throw new Error(errText(r3));
+              setDirty('strat', false);
+              showToast('CUSTOM-стратегия применена', 'ok');
+              updateStatus();
+            })
+            .catch(function (e) { showToast(e.message || String(e), 'err'); applyBtn.disabled = false; });
+        });
+        winWrap.appendChild(winTxt);
+        winWrap.appendChild(winCode);
+        winWrap.appendChild(applyBtn);
+        box.appendChild(winWrap);
+      } else {
+        var none = document.createElement('div');
+        none.style.cssText = 'margin-top:8px;font-size:12px;color:var(--muted);';
+        none.textContent = 'Ни одна комбинация не прошла проверку, исходные настройки восстановлены.';
+        box.appendChild(none);
+      }
+    }).finally(function () {
+      btn.disabled = false;
+    });
+  }
+
+  function cleanBroadDomains() {
+    var btn = $('btnCleanBroad');
+    btn.disabled = true;
+    control(['clean-broad-user'], 15000).then(function (res) {
+      if (res.code !== 0) {
+        showToast(errText(res, 'Ошибка очистки user.list'), 'err');
+        return;
+      }
+      var removed = 0;
+      try {
+        removed = JSON.parse(res.stdout).removed || 0;
+      } catch (e) {
+        showToast('Очистка выполнена, но ответ не распознан', 'err');
+        updateStatus();
+        return;
+      }
+      showToast('Удалено широких доменов: ' + removed, 'ok');
+      if (state.currentList === 'user' && $('listEditor').dataset.loaded === 'user') loadList('user');
+      updateStatus();
+    }).finally(function () {
+      btn.disabled = false;
+    });
+  }
+
+  function runDryRun() {
+    var card = $('dryRunCard');
+    var out = $('dryRunOut');
+    card.classList.remove('hidden');
+    out.textContent = 'Сборка аргументов...';
+    control(['dry-run'], 20000).then(function (res) {
+      if (res.code !== 0) {
+        out.textContent = 'Ошибка dry-run: ' + errText(res);
+        return;
+      }
+      out.textContent = (res.stdout || '').trim() || '(пусто)';
+    });
+  }
+
+  function wireEvents() {
+    var navBtns = document.querySelectorAll('.nav-btn');
+    for (var i = 0; i < navBtns.length; i++) {
+      navBtns[i].addEventListener('click', function () {
+        switchTab(this.getAttribute('data-tab'));
+      });
+    }
+
+    $('btnRefreshTop').addEventListener('click', function () { updateStatus(); });
+    $('btnStart').addEventListener('click', function () { runServiceAction('start', 'Запуск'); });
+    $('btnStop').addEventListener('click', function () { runServiceAction('stop', 'Остановка'); });
+    $('btnRestart').addEventListener('click', function () { runServiceAction('restart', 'Перезапуск'); });
+    $('btnUnstick').addEventListener('click', function () { runServiceAction('unstick', 'Сброс unstick'); });
+    $('btnDpiDiag').addEventListener('click', runDpiDiagnose);
+    $('btnAutoSelect').addEventListener('click', runAutoSelect);
+    $('btnDeepCheck').addEventListener('click', runDeepCheck);
+    $('btnProbeDomain').addEventListener('click', function () { runProbeDomain(); });
+    $('probeDomainInput').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); runProbeDomain(); }
+    });
+    $('btnCleanBroad').addEventListener('click', cleanBroadDomains);
+
+    $('strategyMode').addEventListener('change', function () {
+      setDirty('strat', true);
+      updatePresetVisibility();
+    });
+    $('selectedStrategy').addEventListener('change', function () {
+      setDirty('strat', true);
+      updateStrategyDesc();
+    });
+    $('hostlistMode').addEventListener('change', function () { setDirty('strat', true); });
+    $('customArgs').addEventListener('input', function () { setDirty('strat', true); });
+    $('btnApplyStrategy').addEventListener('click', applyStrategy);
+    $('btnDryRun').addEventListener('click', runDryRun);
+    $('btnCloseDryRun').addEventListener('click', function () { $('dryRunCard').classList.add('hidden'); });
+
+    bindBoolToggle('optHotspot', 'ENABLE_HOTSPOT');
+    bindBoolToggle('optForceTcp', 'FORCE_TCP');
+    bindBoolToggle('optForceTcpHotspot', 'FORCE_TCP_HOTSPOT');
+    bindBoolToggle('optIpv6', 'IPV6_ENABLED');
+    bindBoolToggle('optYtWssize', 'YOUTUBE_WSSIZE');
+    bindBoolToggle('optUdpGame', 'UDP_GAME_FILTER');
+    bindBoolToggle('optWifiDirect', 'WIFI_DIRECT_AUTO');
+    bindBoolToggle('optTelegramWs', 'TELEGRAM_WS');
+    bindBoolToggle('optRxdesync', 'RXDESYNC');
+    bindBoolToggle('optQuicUpgrade', 'QUIC_UPGRADE');
+    bindBoolToggle('optGkiFastpath', 'GKI_FASTPATH');
+    bindBoolToggle('optAutoFailover', 'AUTO_FAILOVER');
+
+    $('optRxdesyncMode').addEventListener('change', function () { setDirty('opts', true); });
+    $('optLogLevel').addEventListener('change', function () { setDirty('opts', true); });
+    $('optLogMaxKb').addEventListener('input', function () { setDirty('opts', true); });
+    $('optWatchInterval').addEventListener('input', function () { setDirty('opts', true); });
+    $('optAutoFoInterval').addEventListener('input', function () { setDirty('opts', true); });
+    $('optAutoFoCooldown').addEventListener('input', function () { setDirty('opts', true); });
+    $('btnSaveTuning').addEventListener('click', saveTuning);
+    $('btnRefreshUids').addEventListener('click', function () { runServiceAction('refresh-uids', 'Обновление UID'); });
+
+    var chips = document.querySelectorAll('#listChips .chip');
+    for (var j = 0; j < chips.length; j++) {
+      chips[j].addEventListener('click', function () {
+        loadList(this.getAttribute('data-list'));
+      });
+    }
+    $('listSearch').addEventListener('input', applyListFilter);
+    $('listEditor').addEventListener('input', function () {
+      if ($('listEditor').dataset.filtered === '1') return;
+      state.currentListRaw = this.value;
+      setDirty('list', true);
+      $('listMeta').textContent = countEffectiveLines(this.value) + ' записей *';
+    });
+    $('btnSaveList').addEventListener('click', saveCurrentList);
+    $('btnReloadList').addEventListener('click', function () { loadList(state.currentList); });
+    $('btnClearAuto').addEventListener('click', function () {
+      control(['clear-auto-list'], 15000).then(function (res) {
+        if (res.code !== 0) {
+          showToast(errText(res, 'Ошибка очистки auto.list'), 'err');
+          return;
+        }
+        showToast('auto.list очищен', 'ok');
+        loadList('auto');
+        updateStatus();
+      });
+    });
+    $('btnClearDomMap').addEventListener('click', function () {
+      control(['clear-domain-strategies'], 25000).then(function (res) {
+        if (res.code !== 0) {
+          showToast(errText(res, 'Ошибка сброса памяти доменов'), 'err');
+          return;
+        }
+        showToast('Память доменов сброшена', 'ok');
+        loadList('domain_map');
+        updateStatus();
+      });
+    });
+
+    $('btnRefreshLogs').addEventListener('click', loadLogs);
+    $('btnClearLogs').addEventListener('click', function () {
+      control(['clear-logs'], 15000).then(function (res) {
+        if (res.code !== 0) {
+          showToast(errText(res, 'Ошибка очистки логов'), 'err');
+          return;
+        }
+        showToast('Логи очищены', 'ok');
+        loadLogs();
+      });
+    });
+
+    $('configEditor').addEventListener('input', function () { setDirty('cfg', true); });
+    $('btnSaveConfig').addEventListener('click', saveConfig);
+    $('btnReloadConfig').addEventListener('click', loadConfig);
+    $('btnReloadService').addEventListener('click', function () { runServiceAction('reload', 'Reload'); });
+
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) updateStatus();
+    });
+  }
+
+  function init() {
+    wireEvents();
+    if (!getKsuBridge()) {
+      showBanner('Мост KernelSU/APatch (window.ksu.exec) не обнаружен. Интерфейс работает в режиме просмотра.', 'warn');
+    }
+    loadStrategies().then(function () {
+      return updateStatus();
+    });
+    state.pollTimer = setInterval(updateStatus, 6000);
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();
+</script>
+</body>
+</html>

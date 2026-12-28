@@ -1,0 +1,1619 @@
+#!/system/bin/sh
+# bin/nfqws2-control — единая точка управления модулем nfqws2-android
+# для CLI, WebUI (KernelSU / APatch / MMRL) и тестов.
+
+SCRIPT_DIR="${0%/*}"
+MODDIR="${NFQWS2_MOD_DIR:-${SCRIPT_DIR%/bin}}"
+[ -d "$MODDIR" ] || MODDIR="/data/adb/modules/nfqws2-android"
+DATADIR="${NFQWS2_ROOT_DIR:-/data/adb/nfqws2}"
+SERVICE_SH="$MODDIR/service.sh"
+CONFFILE="$DATADIR/nfqws2.conf"
+RUNDIR="$DATADIR/run"
+LOGDIR="$DATADIR/logs"
+LISTDIR="$DATADIR/lists"
+STATEDIR="$DATADIR/state"
+STRATDIR="$MODDIR/strategies"
+PIDFILE="$RUNDIR/nfqws2.pid"
+DESIRED_STOPPED_FILE="$STATEDIR/desired_stopped"
+WIFI_PAUSED_FILE="$STATEDIR/wifi_paused"
+UID_CACHE_FILE="$RUNDIR/force_tcp_uids.txt"
+LOGFILE="$LOGDIR/service.log"
+DEBUG_LOG="$LOGDIR/nfqws2-debug.log"
+AUTO_LIST="$STATEDIR/auto.list"
+MODULE_PROP="$MODDIR/module.prop"
+TMPDIR_UPLOAD="$RUNDIR/uploads"
+
+[ -f "$MODDIR/bin/nfqws2-lib.sh" ] && . "$MODDIR/bin/nfqws2-lib.sh"
+
+mkdir -p "$RUNDIR" "$LOGDIR" "$STATEDIR" "$LISTDIR" "$TMPDIR_UPLOAD" 2>/dev/null || true # глушение-обосновано: каталоги могут уже существовать
+
+# ==============================================================================
+# Кодирование/декодирование Base64
+# ==============================================================================
+encode_b64() {
+  if command -v base64 >/dev/null 2>&1; then
+    base64 "$1" 2>/dev/null | tr -d '\r\n' # глушение-обосновано: нормализация переносов строк
+  elif command -v busybox >/dev/null 2>&1; then
+    busybox base64 "$1" 2>/dev/null | tr -d '\r\n' # глушение-обосновано: резерв через busybox
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import base64,sys; sys.stdout.write(base64.b64encode(open(sys.argv[1],"rb").read()).decode())' "$1" 2>/dev/null # глушение-обосновано: резерв для хоста
+  else
+    return 1
+  fi
+}
+
+decode_b64_stdin() {
+  if command -v base64 >/dev/null 2>&1; then
+    base64 -d 2>/dev/null # глушение-обосновано: проверка кода возврата ниже
+  elif command -v busybox >/dev/null 2>&1; then
+    busybox base64 -d 2>/dev/null # глушение-обосновано: резерв через busybox
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import base64,sys; sys.stdout.buffer.write(base64.b64decode(sys.stdin.read().strip()))' 2>/dev/null # глушение-обосновано: резерв для хоста
+  else
+    return 1
+  fi
+}
+
+# Безопасное разрешение имени списка (защита от path traversal)
+resolve_list_path() {
+  local name="$1"
+  case "$name" in
+    user.list|exclude.list|ipset.list|ipset_exclude.list|probe_hosts.list|force_tcp_apps.list|wifi_direct_ssids.list|telegram_ws.list)
+      printf '%s/%s' "$LISTDIR" "$name"
+      return 0
+      ;;
+    auto.list)
+      [ -f "$AUTO_LIST" ] || : > "$AUTO_LIST"
+      printf '%s' "$AUTO_LIST"
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+# Белый список ключей конфигурации
+is_allowed_conf_key() {
+  case "$1" in
+    STRATEGY_MODE|SELECTED_STRATEGY|HOSTLIST_MODE|HOSTLIST_AUTO_FAIL_THRESHOLD|HOSTLIST_AUTO_FAIL_TIME|FORCE_TCP|FORCE_TCP_HOTSPOT|FORCE_TCP_WATCH_INTERVAL|YOUTUBE_WSSIZE|UDP_GAME_FILTER|WIFI_DIRECT_AUTO|TELEGRAM_WS|RXDESYNC|RXDESYNC_MODE|QUIC_UPGRADE|GKI_FASTPATH|AUTO_FAILOVER|AUTO_FAILOVER_INTERVAL|AUTO_FAILOVER_COOLDOWN|ENABLE_HOTSPOT|IPV6_ENABLED|NFQUEUE_NUM|TCP_PORTS|UDP_PORTS|NFQWS_ARGS_CUSTOM|LOG_LEVEL|LOG_MAX_KB)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+is_bool_conf_key() {
+  case "$1" in
+    FORCE_TCP|FORCE_TCP_HOTSPOT|YOUTUBE_WSSIZE|UDP_GAME_FILTER|WIFI_DIRECT_AUTO|TELEGRAM_WS|RXDESYNC|QUIC_UPGRADE|GKI_FASTPATH|AUTO_FAILOVER|ENABLE_HOTSPOT|IPV6_ENABLED|LOG_LEVEL)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+load_conf_safe() {
+  STRATEGY_MODE="SMART"
+  SELECTED_STRATEGY="strategy_8"
+  HOSTLIST_MODE="AUTO"
+  HOSTLIST_AUTO_FAIL_THRESHOLD="3"
+  HOSTLIST_AUTO_FAIL_TIME="60"
+  FORCE_TCP="1"
+  FORCE_TCP_HOTSPOT="0"
+  FORCE_TCP_WATCH_INTERVAL="60"
+  YOUTUBE_WSSIZE="0"
+  UDP_GAME_FILTER="0"
+  WIFI_DIRECT_AUTO="0"
+  TELEGRAM_WS="0"
+  RXDESYNC="0"
+  RXDESYNC_MODE="window_guard"
+  QUIC_UPGRADE="0"
+  GKI_FASTPATH="1"
+  AUTO_FAILOVER="1"
+  AUTO_FAILOVER_INTERVAL="180"
+  AUTO_FAILOVER_COOLDOWN="600"
+  ENABLE_HOTSPOT="1"
+  IPV6_ENABLED="1"
+  NFQUEUE_NUM="300"
+  TCP_PORTS="80,443,1984,2053,2083,2087,2096,5222,8443"
+  UDP_PORTS="443,590-600,1400,3478-3481,5349,19294-19344,50000-50100"
+  NFQWS_ARGS_CUSTOM=""
+  LOG_LEVEL="0"
+  LOG_MAX_KB="512"
+  if [ -f "$CONFFILE" ]; then
+    . "$CONFFILE" 2>/dev/null || true # глушение-обосновано: при синтаксической ошибке работают значения по умолчанию
+  fi
+}
+
+get_prop_val() {
+  local key="$1"
+  [ -f "$MODULE_PROP" ] || { printf ''; return 0; }
+  awk -F'=' -v k="$key" '$1==k {sub(/^[^=]*=/,""); print; exit}' "$MODULE_PROP" 2>/dev/null # глушение-обосновано: чтение метаданных модуля
+}
+
+get_wifi_ssid_quick() {
+  local ssid=""
+  if command -v cmd >/dev/null 2>&1; then
+    ssid=$(cmd wifi status 2>/dev/null | awk -F'"' '/Wifi is connected to/{print $2; exit}') # глушение-обосновано: cmd wifi может быть недоступен
+  fi
+  printf '%s' "$ssid"
+}
+
+get_nfqws_version() {
+  if [ -x "$MODDIR/bin/nfqws2" ]; then
+    "$MODDIR/bin/nfqws2" --version 2>&1 | head -n 1 | tr -d '\r' # глушение-обосновано: получение строки версии установленного бинарника
+    return 0
+  fi
+  local bin="" abi="" sub=""
+  if command -v getprop >/dev/null 2>&1; then
+    abi=$(getprop ro.product.cpu.abi 2>/dev/null) # глушение-обосновано: getprop отсутствует на не-Android хостах
+  fi
+  [ -z "$abi" ] && abi=$(uname -m 2>/dev/null) # глушение-обосновано: запасной вариант
+  case "$abi" in
+    arm64-v8a|aarch64*) sub="android-arm64" ;;
+    armeabi-v7a|armeabi|armv7*|arm*) sub="android-arm" ;;
+    x86_64|amd64) sub="android-x86_64" ;;
+    x86|i686|i386) sub="android-x86" ;;
+    *) sub="android-arm64" ;;
+  esac
+  if [ -x "$MODDIR/bin/nfqws2" ]; then
+    "$MODDIR/bin/nfqws2" --version 2>&1 | head -n 1 | tr -d '\r' # глушение-обосновано: получение строки версии
+    return 0
+  fi
+  bin="$MODDIR/binaries/$sub/nfqws2"
+  if [ -x "$bin" ]; then
+    "$bin" --version 2>&1 | head -n 1 | tr -d '\r' # глушение-обосновано: получение строки версии
+  else
+    printf 'nfqws2 (%s)' "$sub"
+  fi
+}
+
+# ==============================================================================
+# Телеметрия процесса и Netfilter (uptime, RSS, счётчики NFQUEUE)
+# ==============================================================================
+get_proc_uptime_sec() {
+  local pid="$1"
+  [ -n "$pid" ] && [ "$pid" -gt 0 ] && [ -r "/proc/$pid/stat" ] && [ -r /proc/uptime ] || { printf '0'; return 0; }
+  local clk
+  clk=$(getconf CLK_TCK 2>/dev/null || printf '100') # глушение-обосновано: на Android обычно 100
+  clk=$(num_or "$clk" 100)
+  [ "$clk" -le 0 ] && clk=100
+  local up_s st_ticks
+  up_s=$(awk '{print int($1)}' /proc/uptime 2>/dev/null) # глушение-обосновано: чтение uptime ядра
+  # В /proc/pid/stat имя в скобках может содержать пробелы — режем после ') '
+  st_ticks=$(awk -F') ' 'NF>=2 {split($2,a," "); print a[20]}' "/proc/$pid/stat" 2>/dev/null) # глушение-обосновано: starttime процесса
+  up_s=$(num_or "$up_s" 0)
+  st_ticks=$(num_or "$st_ticks" 0)
+  if [ "$up_s" -gt 0 ] && [ "$st_ticks" -gt 0 ]; then
+    local start_s=$((st_ticks / clk))
+    if [ "$up_s" -ge "$start_s" ]; then
+      printf '%s' "$((up_s - start_s))"
+      return 0
+    fi
+  fi
+  printf '0'
+}
+
+get_proc_rss_kb() {
+  local pid="$1"
+  [ -n "$pid" ] && [ "$pid" -gt 0 ] && [ -r "/proc/$pid/status" ] || { printf '0'; return 0; }
+  local rss
+  rss=$(awk '/^VmRSS:/{print $2; exit}' "/proc/$pid/status" 2>/dev/null) # глушение-обосновано: чтение VmRSS
+  num_or "$rss" 0
+}
+
+get_nfq_counters_pair() {
+  local chain="$1"
+  if ! command -v iptables >/dev/null 2>&1; then
+    printf '0 0'
+    return 0
+  fi
+  iptables -t mangle -L "$chain" -v -n -x 2>/dev/null | awk '
+    /NFQUEUE/ { p += $1; b += $2 }
+    END { printf "%d %d", p+0, b+0 }
+  ' # глушение-обосновано: цепочка может не существовать до старта
+}
+
+count_broad_user_domains() {
+  local f="$LISTDIR/user.list"
+  [ -f "$f" ] || { printf '0'; return 0; }
+  awk '
+    {
+      sub(/\r$/, "");
+      gsub(/^[ \t]+|[ \t]+$/, "");
+      if ($0 == "" || substr($0,1,1) == "#") next;
+      if ($0 == "google.com" || $0 == "gstatic.com" || $0 == "googleapis.com" ||
+          $0 == "googleusercontent.com" || $0 == "1e100.net" || $0 == "akamaized.net" ||
+          $0 == "cloudflare.com" || $0 == "fastly.net") n++;
+    }
+    END { print n+0 }
+  ' "$f" 2>/dev/null # глушение-обосновано: подсчёт широких доменов
+}
+
+# ==============================================================================
+# JSON-статус (все строки экранированы, все числа валидированы)
+# ==============================================================================
+cmd_json_status() {
+  load_conf_safe
+  local running="false" pid="0" desired_stopped="false" wifi_paused="false"
+  local uptime_sec="0" rss_kb="0"
+  if is_nfqws_pid "$PIDFILE"; then
+    running="true"
+    pid=$(cat "$PIDFILE" 2>/dev/null) # глушение-обосновано: чтение PID
+    pid=$(num_or "$pid" 0)
+    uptime_sec=$(get_proc_uptime_sec "$pid")
+    rss_kb=$(get_proc_rss_kb "$pid")
+  fi
+  [ -f "$DESIRED_STOPPED_FILE" ] && desired_stopped="true"
+  [ -f "$WIFI_PAUSED_FILE" ] && wifi_paused="true"
+
+  local cb4 cb6 gki_fp_active uids apps_cnt force_scope mod_ver mod_vcode wifi_ssid nfq_ver
+  local out_pair in_pair nfq_pkts_out nfq_bytes_out nfq_pkts_in nfq_bytes_in
+  local last_failover broad_cnt
+  cb4=$(cat "$RUNDIR/connbytes_v4" 2>/dev/null || printf '0') # глушение-обосновано: файл создается при запуске
+  cb6=$(cat "$RUNDIR/connbytes_v6" 2>/dev/null || printf '0') # глушение-обосновано: файл создается при запуске
+  gki_fp_active=$(cat "$RUNDIR/gki_fastpath" 2>/dev/null || printf '0') # глушение-обосновано: файл создается при запуске
+  cb4=$(num_or "$cb4" 0)
+  cb6=$(num_or "$cb6" 0)
+  gki_fp_active=$(num_or "$gki_fp_active" 0)
+  uids=$(cat "$UID_CACHE_FILE" 2>/dev/null | tr '\n' ' ' | sed 's/ *$//') # глушение-обосновано: файл может еще не существовать
+  apps_cnt=$(list_count "$LISTDIR/force_tcp_apps.list")
+  if [ "$FORCE_TCP" != "1" ]; then
+    force_scope="off"
+  elif [ "$apps_cnt" -gt 0 ]; then
+    force_scope="apps"
+  else
+    force_scope="all"
+  fi
+
+  out_pair=$(get_nfq_counters_pair NFQWS2_POST)
+  in_pair=$(get_nfq_counters_pair NFQWS2_PRE)
+  nfq_pkts_out=$(num_or "${out_pair%% *}" 0)
+  nfq_bytes_out=$(num_or "${out_pair#* }" 0)
+  nfq_pkts_in=$(num_or "${in_pair%% *}" 0)
+  nfq_bytes_in=$(num_or "${in_pair#* }" 0)
+
+  last_failover=""
+  [ -f "$STATEDIR/last_failover.txt" ] && last_failover=$(head -n 1 "$STATEDIR/last_failover.txt" 2>/dev/null | tr -d '\r') # глушение-обосновано: файл необязателен
+  broad_cnt=$(num_or "$(count_broad_user_domains)" 0)
+
+  mod_ver=$(get_prop_val version)
+  mod_vcode=$(num_or "$(get_prop_val versionCode)" 0)
+  wifi_ssid=$(get_wifi_ssid_quick)
+  nfq_ver=$(get_nfqws_version)
+
+  local c_auto c_user c_excl c_ipset c_ipexcl c_probe c_ftcp c_wifi c_tg c_dmap
+  c_auto=$(num_or "$(list_count "$AUTO_LIST")" 0)
+  c_user=$(num_or "$(list_count "$LISTDIR/user.list")" 0)
+  c_excl=$(num_or "$(list_count "$LISTDIR/exclude.list")" 0)
+  c_ipset=$(num_or "$(list_count "$LISTDIR/ipset.list")" 0)
+  c_ipexcl=$(num_or "$(list_count "$LISTDIR/ipset_exclude.list")" 0)
+  c_probe=$(num_or "$(list_count "$LISTDIR/probe_hosts.list")" 0)
+  c_ftcp=$(num_or "$apps_cnt" 0)
+  c_wifi=$(num_or "$(list_count "$LISTDIR/wifi_direct_ssids.list")" 0)
+  c_tg=$(num_or "$(list_count "$LISTDIR/telegram_ws.list")" 0)
+  c_dmap=0
+  [ -f "$STATEDIR/domain_strategies.tsv" ] && c_dmap=$(num_or "$(list_count "$STATEDIR/domain_strategies.tsv")" 0)
+
+  local e_mode e_strat e_hmode e_custom e_tcp e_udp e_scope e_uids e_ver e_ssid e_nver e_fo e_rxm
+  e_mode=$(json_escape "$STRATEGY_MODE")
+  e_strat=$(json_escape "$SELECTED_STRATEGY")
+  e_hmode=$(json_escape "$HOSTLIST_MODE")
+  e_custom=$(json_escape "$NFQWS_ARGS_CUSTOM")
+  e_tcp=$(json_escape "$TCP_PORTS")
+  e_udp=$(json_escape "$UDP_PORTS")
+  e_scope=$(json_escape "$force_scope")
+  e_uids=$(json_escape "$uids")
+  e_ver=$(json_escape "$mod_ver")
+  e_ssid=$(json_escape "$wifi_ssid")
+  e_nver=$(json_escape "$nfq_ver")
+  e_fo=$(json_escape "$last_failover")
+  e_rxm=$(json_escape "$RXDESYNC_MODE")
+
+  printf '{"running":%s,"pid":%s,"uptime_sec":%s,"rss_kb":%s,"nfq_pkts_out":%s,"nfq_bytes_out":%s,"nfq_pkts_in":%s,"nfq_bytes_in":%s,"last_failover":"%s","broad_user_domains":%s,"domain_strategies_count":%s,"desired_stopped":%s,"wifi_paused":%s,"wifi_ssid":"%s","module_version":"%s","module_version_code":%s,"nfqws_version":"%s","bypass_gid":5999,"strategy_mode":"%s","selected_strategy":"%s","hostlist_mode":"%s","hostlist_auto_fail_threshold":%s,"hostlist_auto_fail_time":%s,"force_tcp":%s,"force_tcp_hotspot":%s,"force_tcp_scope":"%s","force_tcp_uids":"%s","force_tcp_watch_interval":%s,"youtube_wssize":%s,"udp_game_filter":%s,"wifi_direct_auto":%s,"telegram_ws":%s,"rxdesync":%s,"rxdesync_mode":"%s","quic_upgrade":%s,"gki_fastpath":%s,"gki_fastpath_active":%s,"auto_failover":%s,"auto_failover_interval":%s,"auto_failover_cooldown":%s,"hotspot_enabled":%s,"ipv6_enabled":%s,"nfqueue_num":%s,"tcp_ports":"%s","udp_ports":"%s","custom_args":"%s","log_level":%s,"log_max_kb":%s,"connbytes_v4":%s,"connbytes_v6":%s,"lists":{"auto":%s,"user":%s,"exclude":%s,"ipset":%s,"ipset_exclude":%s,"probe_hosts":%s,"force_tcp_apps":%s,"wifi_direct_ssids":%s,"telegram_ws":%s}}\n' \
+    "$running" "$pid" "$uptime_sec" "$rss_kb" "$nfq_pkts_out" "$nfq_bytes_out" "$nfq_pkts_in" "$nfq_bytes_in" "$e_fo" "$broad_cnt" "$c_dmap" \
+    "$desired_stopped" "$wifi_paused" "$e_ssid" "$e_ver" "$mod_vcode" "$e_nver" \
+    "$e_mode" "$e_strat" "$e_hmode" \
+    "$(num_or "$HOSTLIST_AUTO_FAIL_THRESHOLD" 3)" \
+    "$(num_or "$HOSTLIST_AUTO_FAIL_TIME" 60)" \
+    "$(num_or "$FORCE_TCP" 1)" \
+    "$(num_or "$FORCE_TCP_HOTSPOT" 0)" \
+    "$e_scope" "$e_uids" \
+    "$(num_or "$FORCE_TCP_WATCH_INTERVAL" 60)" \
+    "$(num_or "$YOUTUBE_WSSIZE" 0)" \
+    "$(num_or "$UDP_GAME_FILTER" 0)" \
+    "$(num_or "$WIFI_DIRECT_AUTO" 0)" \
+    "$(num_or "$TELEGRAM_WS" 0)" \
+    "$(num_or "$RXDESYNC" 0)" \
+    "$e_rxm" \
+    "$(num_or "$QUIC_UPGRADE" 0)" \
+    "$(num_or "$GKI_FASTPATH" 1)" \
+    "$gki_fp_active" \
+    "$(num_or "$AUTO_FAILOVER" 1)" \
+    "$(num_or "$AUTO_FAILOVER_INTERVAL" 180)" \
+    "$(num_or "$AUTO_FAILOVER_COOLDOWN" 600)" \
+    "$(num_or "$ENABLE_HOTSPOT" 1)" \
+    "$(num_or "$IPV6_ENABLED" 1)" \
+    "$(num_or "$NFQUEUE_NUM" 300)" \
+    "$e_tcp" "$e_udp" "$e_custom" \
+    "$(num_or "$LOG_LEVEL" 0)" \
+    "$(num_or "$LOG_MAX_KB" 512)" \
+    "$cb4" "$cb6" \
+    "$c_auto" "$c_user" "$c_excl" "$c_ipset" "$c_ipexcl" "$c_probe" "$c_ftcp" "$c_wifi" "$c_tg"
+}
+
+# ==============================================================================
+# Список стратегий (со строгим разбором заголовков)
+# ==============================================================================
+cmd_list_strategies_sorted() {
+  local first=1 entry id f name desc is_direct
+  printf '['
+  for entry in $(ls -1 "$STRATDIR" 2>/dev/null | awk '/^strategy_[0-9]+$/ {n=$0; sub(/^strategy_/,"",n); printf "%04d %s\n", n+0, $0}' | sort | awk '{print $2}'); do # глушение-обосновано: числовая сортировка пресетов
+    f="$STRATDIR/$entry"
+    [ -f "$f" ] || continue
+    id="$entry"
+    name=$(awk '/^#[ \t]*NAME=/{sub(/^#[ \t]*NAME=/,""); sub(/\r$/,""); print; exit}' "$f" 2>/dev/null) # глушение-обосновано: метаданные
+    desc=$(awk '/^#[ \t]*DESC=/{sub(/^#[ \t]*DESC=/,""); sub(/\r$/,""); print; exit}' "$f" 2>/dev/null) # глушение-обосновано: метаданные
+    [ -z "$name" ] && name="$id"
+    is_direct="false"
+    if awk '/^#[ \t]*MODE=DIRECT[ \t\r]*$/{found=1; exit} END{exit !found}' "$f" 2>/dev/null; then # глушение-обосновано: точная проверка MODE=DIRECT
+      is_direct="true"
+    fi
+    [ "$first" -eq 0 ] && printf ','
+    first=0
+    printf '{"id":"%s","name":"%s","desc":"%s","direct":%s}' \
+      "$(json_escape "$id")" "$(json_escape "$name")" "$(json_escape "$desc")" "$is_direct"
+  done
+  printf ']\n'
+}
+
+# ==============================================================================
+# Диагностика доступности по lists/probe_hosts.list (БЕЗ curl -k и БЕЗ ping)
+# ==============================================================================
+cmd_test_connectivity() {
+  local probe_file="$LISTDIR/probe_hosts.list"
+  if ! command -v curl >/dev/null 2>&1; then
+    printf '[{"host":"system","url":"","expected":"http","code":0,"status":"curl недоступен","ok":false}]\n'
+    return 0
+  fi
+
+  local entries="" line trimmed
+  if [ -f "$probe_file" ] && [ "$(list_count "$probe_file")" -gt 0 ]; then
+    entries="$probe_file"
+  fi
+
+  local first=1 host exp_code path url code ok status curl_rc
+  printf '['
+  if [ -n "$entries" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      trimmed=$(trim_ws "$line")
+      case "$trimmed" in ''|'#'*) continue ;; esac
+      host="$trimmed"
+      exp_code=""
+      path="/"
+      case "$trimmed" in
+        *=*//*)
+          host="${trimmed%%=*}"
+          local rest="${trimmed#*=}"
+          exp_code="${rest%%//*}"
+          path="/${rest#*//}"
+          ;;
+        *=*)
+          host="${trimmed%%=*}"
+          exp_code="${trimmed#*=}"
+          ;;
+      esac
+      [ -z "$host" ] && continue
+      url="https://${host}${path}"
+      code=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 8 -A 'Mozilla/5.0' "$url" 2>/dev/null) # глушение-обосновано: сетевой код проверяется явно ниже
+      curl_rc=$?
+      code=$(num_or "$code" 0)
+      ok="false"
+      if [ "$curl_rc" -eq 60 ] || [ "$curl_rc" -eq 35 ] || [ "$curl_rc" -eq 51 ]; then
+        status="Ошибка TLS ($curl_rc)"
+      elif [ "$code" -eq 0 ]; then
+        status="Нет ответа / таймаут"
+      elif [ -n "$exp_code" ]; then
+        if [ "$code" -eq "$exp_code" ]; then
+          ok="true"
+          status="OK ($code)"
+        elif [ "$code" -eq 403 ]; then
+          status="Ограничен (403)"
+        else
+          status="Ожидался $exp_code, получен $code"
+        fi
+      else
+        case "$code" in
+          2[0-9][0-9]|3[0-9][0-9])
+            ok="true"
+            status="OK ($code)"
+            ;;
+          403)
+            status="Ограничен (403)"
+            ;;
+          *)
+            status="HTTP $code"
+            ;;
+        esac
+      fi
+      [ "$first" -eq 0 ] && printf ','
+      first=0
+      printf '{"host":"%s","url":"%s","expected":"%s","code":%s,"status":"%s","ok":%s}' \
+        "$(json_escape "$host")" "$(json_escape "$url")" "$(json_escape "${exp_code:-2xx/3xx}")" \
+        "$code" "$(json_escape "$status")" "$ok"
+    done < "$entries"
+  else
+    for trimmed in "www.youtube.com=204//generate_204" "discord.com" "www.instagram.com" "x.com" "t.me"; do
+      host="${trimmed%%=*}"
+      exp_code=""
+      path="/"
+      case "$trimmed" in
+        *=*//*)
+          local rest2="${trimmed#*=}"
+          exp_code="${rest2%%//*}"
+          path="/${rest2#*//}"
+          ;;
+      esac
+      url="https://${host}${path}"
+      code=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 8 -A 'Mozilla/5.0' "$url" 2>/dev/null) # глушение-обосновано: сетевой код проверяется явно
+      curl_rc=$?
+      code=$(num_or "$code" 0)
+      ok="false"
+      if [ "$curl_rc" -eq 60 ] || [ "$curl_rc" -eq 35 ] || [ "$curl_rc" -eq 51 ]; then
+        status="Ошибка TLS ($curl_rc)"
+      elif [ "$code" -eq 0 ]; then
+        status="Нет ответа / таймаут"
+      elif [ -n "$exp_code" ] && [ "$code" -eq "$exp_code" ]; then
+        ok="true"; status="OK ($code)"
+      elif [ -z "$exp_code" ] && { [ "$code" -ge 200 ] && [ "$code" -lt 400 ]; }; then
+        ok="true"; status="OK ($code)"
+      elif [ "$code" -eq 403 ]; then
+        status="Ограничен (403)"
+      else
+        status="HTTP $code"
+      fi
+      [ "$first" -eq 0 ] && printf ','
+      first=0
+      printf '{"host":"%s","url":"%s","expected":"%s","code":%s,"status":"%s","ok":%s}' \
+        "$(json_escape "$host")" "$(json_escape "$url")" "$(json_escape "${exp_code:-2xx/3xx}")" \
+        "$code" "$(json_escape "$status")" "$ok"
+    done
+  fi
+  printf ']\n'
+}
+
+# ==============================================================================
+# Расширенная диагностика ТСПУ + QUIC (dpi-diagnose)
+# ==============================================================================
+probe_quic_status() {
+  local target_host="www.youtube.com"
+  local target_url="https://www.youtube.com/generate_204"
+  if command -v curl >/dev/null 2>&1 && curl --help all 2>/dev/null | grep -q -- '--http3-only'; then # глушение-обосновано: проверка поддержки HTTP/3
+    local qcode qrc
+    qcode=$(curl --http3-only -s -o /dev/null -w '%{http_code}' --connect-timeout 4 --max-time 6 "$target_url" 2>/dev/null) # глушение-обосновано: проверка QUIC
+    qrc=$?
+    qcode=$(num_or "$qcode" 0)
+    # rc=1 (UNSUPPORTED_PROTOCOL) и rc=2 (FAILED_INIT) означают, что curl собран без HTTP/3 — падаем в UDP-пробу
+    if [ "$qrc" -ne 1 ] && [ "$qrc" -ne 2 ]; then
+      if [ "$qrc" -eq 0 ] && { [ "$qcode" -eq 204 ] || [ "$qcode" -eq 200 ] || [ "$qcode" -eq 301 ] || [ "$qcode" -eq 302 ]; }; then
+        printf '{"ok":true,"method":"curl-http3","host":"%s","status":"OK (HTTP/3 %s)"}' "$target_host" "$qcode"
+      else
+        printf '{"ok":false,"method":"curl-http3","host":"%s","status":"QUIC недоступен (rc=%s, HTTP=%s)"}' "$target_host" "$qrc" "$qcode"
+      fi
+      return 0
+    fi
+  fi
+
+  local pybin=""
+  if command -v python3 >/dev/null 2>&1 && python3 -c 'import socket' >/dev/null 2>&1; then
+    pybin="python3"
+  elif command -v python >/dev/null 2>&1 && python -c 'import socket' >/dev/null 2>&1; then
+    pybin="python"
+  fi
+  if [ -n "$pybin" ]; then
+    local qres
+    qres=$("$pybin" -c '
+import socket, os, sys
+host = sys.argv[1]
+# Минимальный QUIC v1 Initial (padded 1200 байт) для честной проверки ответа UDP/443
+pkt = bytearray(1200)
+pkt[0] = 0xC3  # long header, fixed bit, Initial
+pkt[1:5] = b"\x00\x00\x00\x01"  # QUIC v1
+pkt[5] = 8  # DCID len
+pkt[6:14] = os.urandom(8)
+pkt[14] = 0  # SCID len
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(2.5)
+try:
+    s.sendto(bytes(pkt), (host, 443))
+    data, _ = s.recvfrom(2048)
+    print("OK" if len(data) > 0 else "EMPTY")
+except socket.timeout:
+    print("TIMEOUT")
+except Exception as e:
+    print("ERR:" + str(e))
+finally:
+    s.close()
+' "$target_host" 2>/dev/null) # глушение-обосновано: нативная UDP/443 проба
+    case "$qres" in
+      OK)
+        printf '{"ok":true,"method":"udp-quic-v1","host":"%s","status":"UDP/443 отвечает (QUIC)"}' "$target_host"
+        ;;
+      TIMEOUT)
+        printf '{"ok":false,"method":"udp-quic-v1","host":"%s","status":"UDP/443 таймаут (дропается или FORCE_TCP)"}' "$target_host"
+        ;;
+      *)
+        printf '{"ok":false,"method":"udp-quic-v1","host":"%s","status":"%s"}' "$target_host" "$(json_escape "${qres:-ошибка}")"
+        ;;
+    esac
+    return 0
+  fi
+
+  printf '{"ok":false,"method":"none","host":"%s","status":"Нет curl --http3-only / python для пробы QUIC"}' "$target_host"
+}
+
+# ==============================================================================
+# Автообнаружение реального YouTube GGC-узла провайдера
+# ==============================================================================
+is_valid_ggc_host() {
+  local h="${1:-}"
+  case "$h" in
+    rr[0-9]*---sn-*.googlevideo.com)
+      case "$h" in
+        *' '*|*'	'*|*'/'*|*'..'*|*[!a-z0-9.-]*) return 1 ;;
+        *) return 0 ;;
+      esac
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+discover_yt_ggc_vars() {
+  GGC_HOST=""
+  GGC_CLUSTER=""
+  GGC_SRC="none"
+  local cache_file="$STATEDIR/last_yt_ggc"
+  local found="" mapping=""
+
+  if [ "${NFQWS2_SKIP_NET_PROBE:-0}" != "1" ] && command -v curl >/dev/null 2>&1; then
+    mapping=$(curl -s --connect-timeout 3 --max-time 4 "https://redirector.googlevideo.com/report_mapping" 2>/dev/null | head -n 1) # глушение-обосновано: информативный запрос кластера
+    if [ -n "$mapping" ]; then
+      GGC_CLUSTER=$(printf '%s' "$mapping" | awk -F'=>' 'NF>=2 { s=$2; gsub(/^[ \t]+/, "", s); sub(/[ \t].*$/, "", s); print s; exit }')
+    fi
+    found=$(curl -s --connect-timeout 4 --max-time 6 -A 'Mozilla/5.0' "https://www.youtube.com/watch?v=jNQXAC9IVRw" 2>/dev/null | grep -oE 'rr[0-9]+---sn-[a-z0-9-]+\.googlevideo\.com' | head -n 1) # глушение-обосновано: автопоиск GGC узла
+    if is_valid_ggc_host "$found"; then
+      GGC_HOST="$found"
+      GGC_SRC="watch"
+      mkdir -p "$STATEDIR" 2>/dev/null || true # глушение-обосновано: каталог кэша GGC
+      printf '%s\n' "$GGC_HOST" | atomic_write_stdin "$cache_file" || true # глушение-обосновано: некритичный кэш GGC
+    fi
+  fi
+
+  if [ -z "$GGC_HOST" ] && [ -f "$cache_file" ]; then
+    local cached
+    cached=$(head -n 1 "$cache_file" 2>/dev/null | tr -d '\r\n ') # глушение-обосновано: чтение кэша GGC
+    if is_valid_ggc_host "$cached"; then
+      GGC_HOST="$cached"
+      GGC_SRC="cache"
+    fi
+  fi
+}
+
+cmd_discover_ggc() {
+  discover_yt_ggc_vars
+  printf '{"ggc_host":"%s","ggc_cluster":"%s","source":"%s"}\n' \
+    "$(json_escape "$GGC_HOST")" "$(json_escape "$GGC_CLUSTER")" "$(json_escape "$GGC_SRC")"
+}
+
+cmd_dpi_diagnose() {
+  local probe_file="$LISTDIR/probe_hosts.list"
+  local quic_json
+  quic_json=$(probe_quic_status)
+  discover_yt_ggc_vars
+  local ggc_json
+  ggc_json=$(printf '{"host":"%s","cluster":"%s","source":"%s"}' \
+    "$(json_escape "$GGC_HOST")" "$(json_escape "$GGC_CLUSTER")" "$(json_escape "$GGC_SRC")")
+  if ! command -v curl >/dev/null 2>&1; then
+    printf '{"hosts":[],"quic":%s,"ggc":%s,"summary":{"ok":0,"total":0}}\n' "$quic_json" "$ggc_json"
+    return 0
+  fi
+
+  local entries=""
+  [ -f "$probe_file" ] && [ "$(list_count "$probe_file")" -gt 0 ] && entries="$probe_file"
+  local first=1 total=0 ok_cnt=0 line trimmed host exp_code path rest url hdrs code curl_rc loc dpi_class status ok is_ggc
+
+  probe_one_dpi() {
+    local tline="$1"
+    is_ggc="${2:-false}"
+    host="$tline"; exp_code=""; path="/"
+    case "$tline" in
+      *=*//*)
+        host="${tline%%=*}"
+        rest="${tline#*=}"
+        exp_code="${rest%%//*}"
+        path="/${rest#*//}"
+        ;;
+      *=*)
+        host="${tline%%=*}"
+        exp_code="${tline#*=}"
+        ;;
+    esac
+    [ -z "$host" ] && return 0
+    total=$((total + 1))
+    url="https://${host}${path}"
+    hdrs=$(curl -s -D - -o /dev/null -w '\n__CODE__:%{http_code}\n__TIME__:%{time_total}\n__TCP__:%{time_connect}\n__TLS__:%{time_appconnect}' --connect-timeout 5 --max-time 8 -A 'Mozilla/5.0' "$url" 2>/dev/null) # глушение-обосновано: код проверяется ниже
+    curl_rc=$?
+    code=$(printf '%s\n' "$hdrs" | awk -F':' '/^__CODE__:/{print $2; exit}')
+    local t_sec tcp_ms tls_ms
+    t_sec=$(printf '%s\n' "$hdrs" | awk -F':' '/^__TIME__:/{print int($2*1000); exit}')
+    tcp_ms=$(printf '%s\n' "$hdrs" | awk -F':' '/^__TCP__:/{print int($2*1000); exit}')
+    tls_ms=$(printf '%s\n' "$hdrs" | awk -F':' '/^__TLS__:/{print int($2*1000); exit}')
+    t_sec=$(num_or "$t_sec" 0)
+    tcp_ms=$(num_or "$tcp_ms" 0)
+    tls_ms=$(num_or "$tls_ms" 0)
+    code=$(num_or "$code" 0)
+    loc=$(printf '%s\n' "$hdrs" | awk 'BEGIN{IGNORECASE=1} /^location:/{sub(/^[^:]*:[ \t]*/,""); sub(/\r$/,""); print; exit}')
+    ok="false"
+    dpi_class="unknown"
+
+    if [ "$curl_rc" -eq 6 ]; then
+      dpi_class="dns_fail"; status="DNS ошибка"
+    elif [ "$curl_rc" -eq 35 ] || [ "$curl_rc" -eq 51 ] || [ "$curl_rc" -eq 60 ]; then
+      dpi_class="tls_mitm_or_alert"; status="TLS/MITM ошибка ($curl_rc)"
+    elif [ "$curl_rc" -eq 28 ]; then
+      if [ "$tcp_ms" -eq 0 ]; then
+        dpi_class="tcp_timeout"; status="TCP таймаут (IP-блок / сеть)"
+      elif [ "$tls_ms" -eq 0 ]; then
+        dpi_class="sni_timeout"; status="SNI таймаут (DPI drop)"
+      else
+        dpi_class="http_timeout"; status="HTTP таймаут (после TLS)"
+      fi
+    elif [ "$curl_rc" -eq 56 ] || [ "$curl_rc" -eq 52 ] || [ "$curl_rc" -eq 7 ]; then
+      dpi_class="tcp_rst"; status="TCP RST / обрыв ($curl_rc)"
+    elif [ "$code" -eq 0 ]; then
+      dpi_class="no_response"; status="Нет ответа ($curl_rc)"
+    elif [ -n "$loc" ] && { [ "$code" -eq 301 ] || [ "$code" -eq 302 ] || [ "$code" -eq 307 ]; }; then
+      case "$loc" in
+        *"$host"*|https://www."$host"*|https://accounts.*|https://login.*|https://consent.*|https://m.*)
+          ok="true"; dpi_class="ok"; status="OK ($code redirect)"
+          ;;
+        http://*)
+          dpi_class="dpi_redirect"; status="HTTP заглушка -> $loc"
+          ;;
+        *)
+          ok="true"; dpi_class="ok"; status="OK ($code)"
+          ;;
+      esac
+    elif [ -n "$exp_code" ] && [ "$code" -eq "$exp_code" ]; then
+      ok="true"; dpi_class="ok"; status="OK ($code)"
+    elif [ -z "$exp_code" ] && { [ "$code" -ge 200 ] && [ "$code" -lt 400 ]; }; then
+      ok="true"; dpi_class="ok"; status="OK ($code)"
+    elif [ "$code" -eq 403 ]; then
+      dpi_class="cf_403"; status="Ограничен (403)"
+    else
+      dpi_class="http_other"; status="HTTP $code"
+    fi
+
+    [ "$ok" = "true" ] && ok_cnt=$((ok_cnt + 1))
+    [ "$first" -eq 0 ] && printf ','
+    first=0
+    printf '{"host":"%s","code":%s,"ms":%s,"tcp_ms":%s,"tls_ms":%s,"dpi_class":"%s","status":"%s","ok":%s,"is_ggc":%s}' \
+      "$(json_escape "$host")" "$code" "$t_sec" "$tcp_ms" "$tls_ms" "$dpi_class" "$(json_escape "$status")" "$ok" "$is_ggc"
+  }
+
+  printf '{"hosts":['
+  if [ -n "$entries" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      trimmed=$(trim_ws "$line")
+      case "$trimmed" in ''|'#'*) continue ;; esac
+      probe_one_dpi "$trimmed" "false"
+    done < "$entries"
+  else
+    for trimmed in "www.youtube.com=204//generate_204" "discord.com" "www.instagram.com" "x.com" "t.me"; do
+      probe_one_dpi "$trimmed" "false"
+    done
+  fi
+  if [ -n "$GGC_HOST" ]; then
+    probe_one_dpi "${GGC_HOST}=204//generate_204" "true"
+  fi
+  printf '],"quic":%s,"ggc":%s,"summary":{"ok":%s,"total":%s}}\n' "$quic_json" "$ggc_json" "$ok_cnt" "$total"
+}
+
+# ==============================================================================
+# Автоподбор стратегии (аналог zapret-checker / blockcheck)
+# ==============================================================================
+score_current_strategy() {
+  local pf="$LISTDIR/probe_hosts.list"
+  local ok_n=0 tot_n=0 line trimmed host exp_code path rest url code
+  if ! command -v curl >/dev/null 2>&1; then
+    printf '0 0'
+    return 0
+  fi
+  if [ -f "$pf" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      trimmed=$(trim_ws "$line")
+      case "$trimmed" in ''|'#'*) continue ;; esac
+      host="$trimmed"; exp_code=""; path="/"
+      case "$trimmed" in
+        *=*//*) host="${trimmed%%=*}"; rest="${trimmed#*=}"; exp_code="${rest%%//*}"; path="/${rest#*//}" ;;
+        *=*) host="${trimmed%%=*}"; exp_code="${trimmed#*=}" ;;
+      esac
+      [ -z "$host" ] && continue
+      tot_n=$((tot_n + 1))
+      url="https://${host}${path}"
+      code=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 5 -A 'Mozilla/5.0' "$url" 2>/dev/null) # глушение-обосновано: код проверяется ниже
+      code=$(num_or "$code" 0)
+      if [ -n "$exp_code" ]; then
+        [ "$code" -eq "$exp_code" ] && ok_n=$((ok_n + 1))
+      else
+        case "$code" in 2[0-9][0-9]|3[0-9][0-9]) ok_n=$((ok_n + 1)) ;; esac
+      fi
+      [ "$tot_n" -ge 4 ] && break
+    done < "$pf"
+  fi
+  printf '%s %s' "$ok_n" "$tot_n"
+}
+
+cmd_auto_select() {
+  local apply=0
+  [ "${1:-}" = "--apply" ] && apply=1
+  load_conf_safe
+  local orig_mode="$STRATEGY_MODE"
+  local orig_strat="$SELECTED_STRATEGY"
+
+  local best_label="" best_mode="" best_strat="" best_score=-1 total_hosts=0
+  local first=1 cand cm cs pair sc tot
+
+  printf '{"results":['
+  for cand in SMART strategy_8 strategy_11 strategy_3 strategy_2 strategy_5 strategy_7 strategy_9 strategy_10 strategy_4 strategy_6; do
+    if [ "$cand" = "SMART" ]; then
+      cm="SMART"; cs="$orig_strat"
+    else
+      [ -f "$STRATDIR/$cand" ] || continue
+      cm="PRESET"; cs="$cand"
+    fi
+    set_conf_kv "$CONFFILE" "STRATEGY_MODE" "$cm" || continue
+    [ "$cm" = "PRESET" ] && { set_conf_kv "$CONFFILE" "SELECTED_STRATEGY" "$cs" || continue; }
+    sh "$SERVICE_SH" restart-core >/dev/null 2>&1 || true # глушение-обосновано: быстрое переключение кандидата
+    sleep 1
+    pair=$(score_current_strategy)
+    sc=$(num_or "${pair%% *}" 0)
+    tot=$(num_or "${pair#* }" 0)
+    total_hosts="$tot"
+    [ "$first" -eq 0 ] && printf ','
+    first=0
+    printf '{"candidate":"%s","mode":"%s","score":%s,"total":%s}' "$cand" "$cm" "$sc" "$tot"
+    if [ "$sc" -gt "$best_score" ]; then
+      best_score="$sc"
+      best_label="$cand"
+      best_mode="$cm"
+      best_strat="$cs"
+    fi
+    if [ "$tot" -gt 0 ] && [ "$sc" -ge "$tot" ]; then
+      break
+    fi
+  done
+
+  local applied="false"
+  if [ "$apply" -eq 1 ] && [ "$best_score" -gt 0 ] && [ -n "$best_label" ]; then
+    set_conf_kv "$CONFFILE" "STRATEGY_MODE" "$best_mode" || true
+    [ "$best_mode" = "PRESET" ] && { set_conf_kv "$CONFFILE" "SELECTED_STRATEGY" "$best_strat" || true; }
+    sh "$SERVICE_SH" restart-core >/dev/null 2>&1 || true # глушение-обосновано: фиксация победителя
+    local ts
+    ts=$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || printf 'now') # глушение-обосновано: отметка времени
+    atomic_write_text "$STATEDIR/last_failover.txt" "$ts: ${orig_mode}/${orig_strat} -> ${best_label} (${best_score}/${total_hosts})" || true
+    applied="true"
+  else
+    set_conf_kv "$CONFFILE" "STRATEGY_MODE" "$orig_mode" || true
+    set_conf_kv "$CONFFILE" "SELECTED_STRATEGY" "$orig_strat" || true
+    sh "$SERVICE_SH" restart-core >/dev/null 2>&1 || true # глушение-обосновано: возврат исходного конфига
+  fi
+
+  printf '],"best":"%s","score":%s,"total":%s,"applied":%s}\n' \
+    "$(json_escape "$best_label")" "$best_score" "$total_hosts" "$applied"
+  [ "$best_score" -gt 0 ]
+}
+
+# ==============================================================================
+# Точечное управление auto.list и очистка широких доменов user.list
+# ==============================================================================
+is_valid_domain_token() {
+  case "$1" in
+    ''|*' '*|*'	'*|*'/'*|*'..'*|*[!A-Za-z0-9._-]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+cmd_remove_from_auto() {
+  local dom="$1"
+  is_valid_domain_token "$dom" || { echo "Недопустимый домен: $dom" >&2; exit 1; }
+  [ -f "$AUTO_LIST" ] || { printf 'OK\n'; return 0; }
+  awk -v d="$dom" '{s=$0; sub(/\r$/,"",s); if (s != d) print s}' "$AUTO_LIST" | atomic_write_stdin "$AUTO_LIST" || exit 1
+  printf 'OK\n'
+}
+
+cmd_exclude_from_auto() {
+  local dom="$1"
+  is_valid_domain_token "$dom" || { echo "Недопустимый домен: $dom" >&2; exit 1; }
+  local excl="$LISTDIR/exclude.list"
+  [ -f "$excl" ] || : > "$excl"
+  if ! awk -v d="$dom" '{s=$0; sub(/\r$/,"",s); if (s == d) found=1} END{exit !found}' "$excl" 2>/dev/null; then # глушение-обосновано: проверка дубликата
+    { cat "$excl"; printf '%s\n' "$dom"; } | atomic_write_stdin "$excl" || exit 1
+  fi
+  if [ -f "$AUTO_LIST" ]; then
+    awk -v d="$dom" '{s=$0; sub(/\r$/,"",s); if (s != d) print s}' "$AUTO_LIST" | atomic_write_stdin "$AUTO_LIST" || exit 1
+  fi
+  printf 'OK\n'
+}
+
+cmd_clean_broad_user() {
+  local uf="$LISTDIR/user.list"
+  [ -f "$uf" ] || { printf '{"removed":0}\n'; return 0; }
+  local before after removed
+  before=$(count_broad_user_domains)
+  awk '
+    {
+      s=$0; sub(/\r$/,"",s);
+      t=s; gsub(/^[ \t]+|[ \t]+$/, "", t);
+      if (t == "google.com" || t == "gstatic.com" || t == "googleapis.com" ||
+          t == "googleusercontent.com" || t == "1e100.net" || t == "akamaized.net" ||
+          t == "cloudflare.com" || t == "fastly.net") next;
+      print s;
+    }
+  ' "$uf" | atomic_write_stdin "$uf" || exit 1
+  after=$(count_broad_user_domains)
+  removed=$((before - after))
+  [ "$removed" -lt 0 ] && removed=0
+  printf '{"removed":%s}\n' "$removed"
+}
+
+# ==============================================================================
+# Постоянная память стратегий по доменам (domain_strategies.tsv + state/strat_lists/)
+# ==============================================================================
+DOM_STRAT_TSV="$STATEDIR/domain_strategies.tsv"
+STRAT_LISTS_DIR="$STATEDIR/strat_lists"
+
+profile_max_strategy() {
+  case "$1" in
+    smart_yt_ggc) printf '4' ;;
+    smart_tls) printf '4' ;;
+    smart_quic) printf '4' ;;
+    smart_udp) printf '2' ;;
+    *) printf '0' ;;
+  esac
+}
+
+rebuild_strat_lists_from_tsv() {
+  mkdir -p "$STRAT_LISTS_DIR" 2>/dev/null || true # глушение-обосновано: каталог списков по стратегиям
+  local prof max_n n
+  for prof in smart_yt_ggc smart_tls smart_quic smart_udp; do
+    max_n=$(profile_max_strategy "$prof")
+    n=1
+    while [ "$n" -le "$max_n" ]; do
+      if [ -f "$DOM_STRAT_TSV" ]; then
+        awk -F'\t' -v p="$prof" -v s="$n" '
+          $1 == p && $3 == s && $2 != "" { sub(/\r$/, "", $2); print $2 }
+        ' "$DOM_STRAT_TSV" | LC_ALL=C sort -u | atomic_write_stdin "$STRAT_LISTS_DIR/${prof}_s${n}.list" || true
+      else
+        : > "$STRAT_LISTS_DIR/${prof}_s${n}.list"
+      fi
+      n=$((n + 1))
+    done
+  done
+}
+
+cmd_get_domain_strategies() {
+  local first=1 prof dom snum ts cooln
+  local g1=0 g2=0 g3=0 g4=0 t1=0 t2=0 t3=0 t4=0 q1=0 q2=0 q3=0 q4=0 u1=0 u2=0
+  printf '{"entries":['
+  if [ -f "$DOM_STRAT_TSV" ]; then
+    while IFS='	' read -r prof dom snum ts cooln || [ -n "$prof" ]; do
+      prof=$(printf '%s' "$prof" | tr -d '\r')
+      case "$prof" in ''|'#'*) continue ;; esac
+      dom=$(printf '%s' "$dom" | tr -d '\r')
+      snum=$(num_or "$(printf '%s' "$snum" | tr -d '\r')" 0)
+      ts=$(num_or "$(printf '%s' "$ts" | tr -d '\r')" 0)
+      cooln=$(printf '%s' "$cooln" | tr -d '\r')
+      [ -z "$dom" ] || [ "$snum" -lt 1 ] && continue
+      case "${prof}_${snum}" in
+        smart_yt_ggc_1) g1=$((g1 + 1)) ;;
+        smart_yt_ggc_2) g2=$((g2 + 1)) ;;
+        smart_yt_ggc_3) g3=$((g3 + 1)) ;;
+        smart_yt_ggc_4) g4=$((g4 + 1)) ;;
+        smart_tls_1) t1=$((t1 + 1)) ;;
+        smart_tls_2) t2=$((t2 + 1)) ;;
+        smart_tls_3) t3=$((t3 + 1)) ;;
+        smart_tls_4) t4=$((t4 + 1)) ;;
+        smart_quic_1) q1=$((q1 + 1)) ;;
+        smart_quic_2) q2=$((q2 + 1)) ;;
+        smart_quic_3) q3=$((q3 + 1)) ;;
+        smart_quic_4) q4=$((q4 + 1)) ;;
+        smart_udp_1) u1=$((u1 + 1)) ;;
+        smart_udp_2) u2=$((u2 + 1)) ;;
+      esac
+      [ "$first" -eq 0 ] && printf ','
+      first=0
+      printf '{"profile":"%s","domain":"%s","strategy":%s,"ts":%s,"cooln":"%s"}' \
+        "$(json_escape "$prof")" "$(json_escape "$dom")" "$snum" "$ts" "$(json_escape "$cooln")"
+    done < "$DOM_STRAT_TSV"
+  fi
+  printf '],"counts":{"smart_yt_ggc_1":%s,"smart_yt_ggc_2":%s,"smart_yt_ggc_3":%s,"smart_yt_ggc_4":%s,"smart_tls_1":%s,"smart_tls_2":%s,"smart_tls_3":%s,"smart_tls_4":%s,"smart_quic_1":%s,"smart_quic_2":%s,"smart_quic_3":%s,"smart_quic_4":%s,"smart_udp_1":%s,"smart_udp_2":%s}}\n' \
+    "$g1" "$g2" "$g3" "$g4" "$t1" "$t2" "$t3" "$t4" "$q1" "$q2" "$q3" "$q4" "$u1" "$u2"
+}
+
+cmd_set_domain_strategy() {
+  local prof="${1:-}" dom="${2:-}" snum="${3:-}" flag="${4:-}"
+  local max_n
+  max_n=$(profile_max_strategy "$prof")
+  [ "$max_n" -gt 0 ] || { echo "Недопустимый профиль: $prof" >&2; exit 1; }
+  is_valid_domain_token "$dom" || { echo "Недопустимый домен: $dom" >&2; exit 1; }
+  snum=$(num_or "$snum" 0)
+  [ "$snum" -ge 1 ] && [ "$snum" -le "$max_n" ] || { echo "Стратегия должна быть 1..$max_n" >&2; exit 1; }
+  local ts
+  ts=$(date +%s 2>/dev/null || printf '0') # глушение-обосновано: отметка времени
+  ts=$(num_or "$ts" 0)
+  {
+    if [ -f "$DOM_STRAT_TSV" ]; then
+      awk -F'\t' -v p="$prof" -v d="$dom" '
+        { sub(/\r$/, "") }
+        NF >= 3 && !($1 == p && $2 == d) { print }
+      ' "$DOM_STRAT_TSV"
+    fi
+    printf '%s\t%s\t%s\t%s\n' "$prof" "$dom" "$snum" "$ts"
+  } | atomic_write_stdin "$DOM_STRAT_TSV" || exit 1
+  rebuild_strat_lists_from_tsv
+  if [ "$flag" != "--no-restart" ] && is_nfqws_pid "$PIDFILE"; then
+    sh "$SERVICE_SH" restart-core >/dev/null 2>&1 || true # глушение-обосновано: мгновенно применяем в памяти nfqws2
+  fi
+  printf 'OK\n'
+}
+
+cmd_remove_domain_strategy() {
+  local prof="${1:-}" dom="${2:-}" flag="${3:-}"
+  [ "$(profile_max_strategy "$prof")" -gt 0 ] || { echo "Недопустимый профиль: $prof" >&2; exit 1; }
+  is_valid_domain_token "$dom" || { echo "Недопустимый домен: $dom" >&2; exit 1; }
+  if [ -f "$DOM_STRAT_TSV" ]; then
+    awk -F'\t' -v p="$prof" -v d="$dom" '
+      { sub(/\r$/, "") }
+      NF >= 3 && !($1 == p && $2 == d) { print }
+    ' "$DOM_STRAT_TSV" | atomic_write_stdin "$DOM_STRAT_TSV" || exit 1
+  fi
+  rebuild_strat_lists_from_tsv
+  if [ "$flag" != "--no-restart" ] && is_nfqws_pid "$PIDFILE"; then
+    sh "$SERVICE_SH" restart-core >/dev/null 2>&1 || true # глушение-обосновано: синхронизация памяти nfqws2
+  fi
+  printf 'OK\n'
+}
+
+cmd_clear_domain_strategies() {
+  local flag="${1:-}"
+  : > "$DOM_STRAT_TSV"
+  rebuild_strat_lists_from_tsv
+  if [ "$flag" != "--no-restart" ] && is_nfqws_pid "$PIDFILE"; then
+    sh "$SERVICE_SH" restart-core >/dev/null 2>&1 || true # глушение-обосновано: сброс памяти nfqws2
+  fi
+  printf 'OK\n'
+}
+
+# ==============================================================================
+# Точечный подбор стратегии SMART для конкретного домена (probe-domain)
+# Не меняет nfqws2.conf — тестирует слоты 1..4 только для указанного домена.
+# ==============================================================================
+domain_key_nld2() {
+  local h
+  h=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
+  h="${h#http://}"; h="${h#https://}"
+  h="${h%%/*}"; h="${h%%:*}"
+  h="${h#.}"; h="${h%.}"
+  printf '%s' "$h" | awk -F'.' '
+    NF >= 2 { print $(NF-1)"."$NF; next }
+    { print $0 }
+  '
+}
+
+smart_slot_label() {
+  local prof="$1" s="$2"
+  case "${prof}_${s}" in
+    smart_yt_ggc_1) printf 'multidisorder (без фейков)' ;;
+    smart_yt_ggc_2) printf 'fake tls_google + multidisorder' ;;
+    smart_yt_ggc_3) printf 'fake default + multisplit' ;;
+    smart_yt_ggc_4) printf 'multisplit (без фейков)' ;;
+    smart_tls_1) printf 'fake tls_google + multidisorder' ;;
+    smart_tls_2) printf 'fake default + multisplit' ;;
+    smart_tls_3) printf 'fake tls_sber + multisplit' ;;
+    smart_tls_4) printf 'multidisorder (без фейков)' ;;
+    *) printf 'strategy_%s' "$s" ;;
+  esac
+}
+
+restore_domain_tsv_row() {
+  local prof="$1" dom="$2" saved_row="$3"
+  {
+    if [ -f "$DOM_STRAT_TSV" ]; then
+      awk -F'\t' -v p="$prof" -v d="$dom" '
+        { sub(/\r$/, "") }
+        NF >= 3 && !($1 == p && $2 == d) { print }
+      ' "$DOM_STRAT_TSV"
+    fi
+    if [ -n "$saved_row" ]; then
+      printf '%s\n' "$saved_row"
+    fi
+  } | atomic_write_stdin "$DOM_STRAT_TSV" || true # глушение-обосновано: восстановление TSV при выходе
+  rebuild_strat_lists_from_tsv
+}
+
+cmd_probe_domain() {
+  local raw_dom="${1:-}" flag="${2:-}"
+  local host key prof max_n apply=0 path="/" exp_code=""
+  [ "$flag" = "--apply" ] && apply=1
+
+  raw_dom=$(trim_ws "$raw_dom")
+  raw_dom="${raw_dom#http://}"; raw_dom="${raw_dom#https://}"
+  raw_dom="${raw_dom%%/*}"; raw_dom="${raw_dom%%:*}"
+  raw_dom=$(printf '%s' "$raw_dom" | tr 'A-Z' 'a-z')
+  case "$raw_dom" in
+    '*.'*) raw_dom="${raw_dom#\*.}" ;;
+    '.'*)  raw_dom="${raw_dom#.}" ;;
+  esac
+
+  is_valid_domain_token "$raw_dom" || {
+    printf '{"ok":false,"error":"Недопустимый домен: %s"}\n' "$(json_escape "$raw_dom")"
+    return 1
+  }
+  case "$raw_dom" in
+    *.*) ;;
+    *)
+      printf '{"ok":false,"error":"Укажите полный домен (например, example.com)"}\n'
+      return 1
+      ;;
+  esac
+
+  load_conf_safe
+  if [ "$STRATEGY_MODE" != "SMART" ]; then
+    printf '{"ok":false,"host":"%s","error":"Точечный подбор доступен только в режиме SMART (сейчас: %s)"}\n' \
+      "$(json_escape "$raw_dom")" "$(json_escape "$STRATEGY_MODE")"
+    return 1
+  fi
+
+  if ! command -v curl >/dev/null 2>&1; then
+    printf '{"ok":false,"host":"%s","error":"curl не найден в системе"}\n' "$(json_escape "$raw_dom")"
+    return 1
+  fi
+
+  host="$raw_dom"
+  key=$(domain_key_nld2 "$host")
+  case "$key" in
+    googlevideo.com)
+      prof="smart_yt_ggc"
+      path="/generate_204"
+      exp_code="204"
+      if [ "$host" = "googlevideo.com" ]; then
+        discover_yt_ggc_vars
+        if [ -n "$GGC_HOST" ]; then
+          host="$GGC_HOST"
+        else
+          printf '{"ok":false,"host":"googlevideo.com","key":"googlevideo.com","profile":"smart_yt_ggc","error":"Не удалось автоматически определить ваш GGC-узел (rr*---sn-*.googlevideo.com). Откройте любое видео в YouTube или укажите узел вручную."}\n'
+          return 1
+        fi
+      fi
+      ;;
+    *)
+      prof="smart_tls"
+      ;;
+  esac
+  max_n=$(profile_max_strategy "$prof")
+
+  # Блокировка от параллельных запусков
+  PROBE_LOCKFILE="$RUNDIR/probe.lock"
+  local lpid=""
+  mkdir -p "$RUNDIR" 2>/dev/null || true # глушение-обосновано: каталог lockfile
+  if [ -f "$PROBE_LOCKFILE" ]; then
+    lpid=$(cat "$PROBE_LOCKFILE" 2>/dev/null) # глушение-обосновано: проверка живого PID
+    case "$lpid" in ''|0|*[!0-9]*) lpid="" ;; esac
+    if [ -n "$lpid" ] && kill -0 "$lpid" 2>/dev/null; then
+      printf '{"ok":false,"host":"%s","error":"Уже выполняется другой подбор (PID=%s)"}\n' "$(json_escape "$host")" "$lpid"
+      return 1
+    fi
+  fi
+  printf '%s\n' "$$" > "$PROBE_LOCKFILE"
+  trap 'rm -f "$PROBE_LOCKFILE" 2>/dev/null || true' EXIT INT TERM
+
+  local saved_row=""
+  if [ -f "$DOM_STRAT_TSV" ]; then
+    saved_row=$(awk -F'\t' -v p="$prof" -v d="$key" '{ sub(/\r$/, "") } $1 == p && $2 == d { print; exit }' "$DOM_STRAT_TSV")
+  fi
+
+  local s=1 first=1 best_s=0 best_ms=999999 best_label="" any_tcp_timeout=0 results_json=""
+  local url="https://${host}${path}"
+  while [ "$s" -le "$max_n" ]; do
+    cmd_set_domain_strategy "$prof" "$key" "$s" --no-restart >/dev/null 2>&1 || true
+    sh "$SERVICE_SH" restart-core >/dev/null 2>&1 || true
+    sleep 1
+    local hdrs curl_rc code t_ms tcp_ms tls_ms ok dpi_class label
+    hdrs=$(curl -s -D - -o /dev/null -w '\n__CODE__:%{http_code}\n__TIME__:%{time_total}\n__TCP__:%{time_connect}\n__TLS__:%{time_appconnect}' --connect-timeout 4 --max-time 6 -A 'Mozilla/5.0' "$url" 2>/dev/null) # глушение-обосновано: код проверяется ниже
+    curl_rc=$?
+    code=$(num_or "$(printf '%s\n' "$hdrs" | awk -F':' '/^__CODE__:/{print $2; exit}')" 0)
+    t_ms=$(num_or "$(printf '%s\n' "$hdrs" | awk -F':' '/^__TIME__:/{print int($2*1000); exit}')" 0)
+    tcp_ms=$(num_or "$(printf '%s\n' "$hdrs" | awk -F':' '/^__TCP__:/{print int($2*1000); exit}')" 0)
+    tls_ms=$(num_or "$(printf '%s\n' "$hdrs" | awk -F':' '/^__TLS__:/{print int($2*1000); exit}')" 0)
+    ok="false"; dpi_class="unknown"
+    if [ "$curl_rc" -eq 6 ]; then
+      dpi_class="dns_fail"
+    elif [ "$curl_rc" -eq 35 ] || [ "$curl_rc" -eq 51 ] || [ "$curl_rc" -eq 60 ]; then
+      dpi_class="tls_mitm_or_alert"
+    elif [ "$curl_rc" -eq 28 ]; then
+      if [ "$tcp_ms" -eq 0 ]; then
+        dpi_class="tcp_timeout"
+        any_tcp_timeout=1
+      elif [ "$tls_ms" -eq 0 ]; then
+        dpi_class="sni_timeout"
+      else
+        dpi_class="http_timeout"
+      fi
+    elif [ "$curl_rc" -eq 56 ] || [ "$curl_rc" -eq 52 ] || [ "$curl_rc" -eq 7 ]; then
+      dpi_class="tcp_rst"
+    elif [ -n "$exp_code" ] && [ "$code" -eq "$exp_code" ]; then
+      ok="true"; dpi_class="ok"
+    elif [ -z "$exp_code" ] && [ "$code" -ge 200 ] && [ "$code" -lt 400 ]; then
+      ok="true"; dpi_class="ok"
+    elif [ "$code" -eq 403 ]; then
+      dpi_class="cf_403"
+    else
+      dpi_class="http_other"
+    fi
+
+    label=$(smart_slot_label "$prof" "$s")
+    if [ "$ok" = "true" ] && [ "$t_ms" -lt "$best_ms" ]; then
+      best_s="$s"
+      best_ms="$t_ms"
+      best_label="$label"
+    fi
+    [ "$first" -eq 0 ] && results_json="${results_json},"
+    first=0
+    results_json="${results_json}$(printf '{"strategy":%s,"label":"%s","code":%s,"ms":%s,"tcp_ms":%s,"tls_ms":%s,"dpi_class":"%s","ok":%s}' \
+      "$s" "$(json_escape "$label")" "$code" "$t_ms" "$tcp_ms" "$tls_ms" "$dpi_class" "$ok")"
+    s=$((s + 1))
+  done
+
+  local applied="false" hint=""
+  if [ "$best_s" -gt 0 ]; then
+    if [ "$apply" -eq 1 ]; then
+      cmd_set_domain_strategy "$prof" "$key" "$best_s" --no-restart >/dev/null 2>&1 || true
+      [ "$best_s" -ne "$max_n" ] && sh "$SERVICE_SH" restart-core >/dev/null 2>&1 || true
+      applied="true"
+    else
+      restore_domain_tsv_row "$prof" "$key" "$saved_row"
+      sh "$SERVICE_SH" restart-core >/dev/null 2>&1 || true
+    fi
+    rm -f "$PROBE_LOCKFILE" 2>/dev/null || true # глушение-обосновано: снятие блокировки
+    printf '{"ok":true,"host":"%s","key":"%s","profile":"%s","applied":%s,"best_strategy":%s,"best_ms":%s,"best_label":"%s","results":[%s]}\n' \
+      "$(json_escape "$host")" "$(json_escape "$key")" "$prof" "$applied" "$best_s" "$best_ms" "$(json_escape "$best_label")" "$results_json"
+  else
+    restore_domain_tsv_row "$prof" "$key" "$saved_row"
+    sh "$SERVICE_SH" restart-core >/dev/null 2>&1 || true
+    if [ "$any_tcp_timeout" -eq 1 ]; then
+      hint="Обнаружен TCP таймаут (IP-блок или проблема сети) — смена TLS-стратегии не поможет."
+    else
+      hint="Ни один из слотов $prof не открыл $host. Попробуйте «Глубокий подбор» или режим RXDESYNC/YOUTUBE_WSSIZE."
+    fi
+    rm -f "$PROBE_LOCKFILE" 2>/dev/null || true # глушение-обосновано: снятие блокировки
+    printf '{"ok":false,"host":"%s","key":"%s","profile":"%s","applied":false,"best_strategy":0,"best_ms":0,"hint":"%s","results":[%s]}\n' \
+      "$(json_escape "$host")" "$(json_escape "$key")" "$prof" "$(json_escape "$hint")" "$results_json"
+  fi
+}
+
+# ==============================================================================
+# Ручной глубокий подбор параметров (аналог zapret-checker.lua для CUSTOM)
+# Запускается ТОЛЬКО вручную из WebUI, когда готовые пресеты не пробивают сеть.
+# ==============================================================================
+cmd_deep_check() {
+  load_conf_safe
+  local orig_mode="$STRATEGY_MODE"
+  local orig_strat="$SELECTED_STRATEGY"
+  local orig_custom="$NFQWS_ARGS_CUSTOM"
+
+  local best_label="" best_args="" best_score=-1 total_hosts=0
+  local first=1 idx=0 label cargs pair sc tot
+
+  # Набор принципиально разных техник десинхронизации для глубокого поиска
+  local c_labels c_args
+  printf '{"results":['
+  while [ "$idx" -lt 8 ]; do
+    idx=$((idx + 1))
+    case "$idx" in
+      1)
+        label="disorder_tls_google_seq_ack"
+        cargs="--filter-tcp=$TCP_PORTS --filter-l7=tls --out-range=-d10 --payload=tls_client_hello --lua-desync=fake:blob=tls_google:repeats=6:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:tcp_ts_up:tls_mod=rnd,dupsid --lua-desync=multidisorder:pos=1,midsld"
+        ;;
+      2)
+        label="split_seqovl5_fake_tls"
+        cargs="--filter-tcp=$TCP_PORTS --filter-l7=tls --out-range=-d10 --payload=tls_client_hello --lua-desync=fake:blob=fake_default_tls:repeats=6:tcp_ack=-66000:tcp_ts_up:tls_mod=rnd,dupsid --lua-desync=multisplit:pos=1,sniext+1,midsld:seqovl=5:seqovl_pattern=0x1603030000"
+        ;;
+      3)
+        label="disorder_tls_vk_badseq"
+        cargs="--filter-tcp=$TCP_PORTS --filter-l7=tls --out-range=-d10 --payload=tls_client_hello --lua-desync=fake:blob=tls_vk:repeats=6:badseq:tcp_ack=-66000:tcp_ts_up --lua-desync=multidisorder:pos=1,sniext+1,midsld"
+        ;;
+      4)
+        label="split_sber_ttl4"
+        cargs="--filter-tcp=$TCP_PORTS --filter-l7=tls --out-range=-d10 --payload=tls_client_hello --lua-desync=fake:blob=tls_sber:repeats=4:ip_ttl=4:ip6_ttl=4 --lua-desync=multisplit:pos=1,5,midsld:seqovl=2:seqovl_pattern=0x1603"
+        ;;
+      5)
+        label="disorder_only_endhost"
+        cargs="--filter-tcp=$TCP_PORTS --filter-l7=tls --out-range=-d10 --payload=tls_client_hello --lua-desync=multidisorder:pos=1,sniext+1,midsld,endhost-1"
+        ;;
+      6)
+        label="fake_iana_md5_split"
+        cargs="--filter-tcp=$TCP_PORTS --filter-l7=tls --out-range=-d10 --payload=tls_client_hello --lua-desync=fake:blob=tls_iana:repeats=4:tcp_md5:tcp_ts_up --lua-desync=tls_ext_split:split_ext=1:seqovl=3:seqovl_pattern=0x160303"
+        ;;
+      7)
+        label="wssize_fake_google_disorder"
+        cargs="--filter-tcp=$TCP_PORTS --filter-l7=tls --out-range=-d10 --payload=tls_client_hello --lua-desync=wssize_fixer:wsize=1:scale=6 --lua-desync=fake:blob=tls_google:repeats=8:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:tcp_ts_up:tls_mod=rnd,dupsid --lua-desync=multidisorder:pos=1,midsld"
+        ;;
+      8)
+        label="fakedsplit_zero_repeats6"
+        cargs="--filter-tcp=$TCP_PORTS --filter-l7=tls --out-range=-d10 --payload=tls_client_hello --lua-desync=fake:blob=zero_256:repeats=6:badsum --lua-desync=fakedsplit:pos=1,midsld:tcp_ack=-66000"
+        ;;
+    esac
+
+    set_conf_kv "$CONFFILE" "STRATEGY_MODE" "CUSTOM" || continue
+    set_conf_kv "$CONFFILE" "NFQWS_ARGS_CUSTOM" "$cargs" || continue
+    sh "$SERVICE_SH" restart-core >/dev/null 2>&1 || true # глушение-обосновано: проверка кандидата
+    sleep 1
+    pair=$(score_current_strategy)
+    sc=$(num_or "${pair%% *}" 0)
+    tot=$(num_or "${pair#* }" 0)
+    total_hosts="$tot"
+    [ "$first" -eq 0 ] && printf ','
+    first=0
+    printf '{"label":"%s","args":"%s","score":%s,"total":%s}' \
+      "$(json_escape "$label")" "$(json_escape "$cargs")" "$sc" "$tot"
+    if [ "$sc" -gt "$best_score" ]; then
+      best_score="$sc"
+      best_label="$label"
+      best_args="$cargs"
+    fi
+    if [ "$tot" -gt 0 ] && [ "$sc" -ge "$tot" ]; then
+      break
+    fi
+  done
+
+  # Всегда возвращаем исходную конфигурацию (пользователь применяет победителя кнопкой)
+  set_conf_kv "$CONFFILE" "STRATEGY_MODE" "$orig_mode" || true
+  set_conf_kv "$CONFFILE" "SELECTED_STRATEGY" "$orig_strat" || true
+  set_conf_kv "$CONFFILE" "NFQWS_ARGS_CUSTOM" "$orig_custom" || true
+  sh "$SERVICE_SH" restart-core >/dev/null 2>&1 || true # глушение-обосновано: восстановление исходного режима
+
+  printf '],"best_label":"%s","best_args":"%s","best_score":%s,"total":%s}\n' \
+    "$(json_escape "$best_label")" "$(json_escape "$best_args")" "$best_score" "$total_hosts"
+  [ "$best_score" -gt 0 ]
+}
+
+# ==============================================================================
+# Сохранение файлов (атомарно + защита от ARG_MAX через чанки)
+# ==============================================================================
+apply_post_list_save() {
+  local name="$1"
+  if [ "$name" = "force_tcp_apps.list" ] && is_nfqws_pid "$PIDFILE"; then
+    sh "$SERVICE_SH" refresh-uids >/dev/null 2>&1 || true # глушение-обосновано: автообновление UID после сохранения списка
+  fi
+}
+
+cmd_save_list_b64() {
+  local name="$1" b64="$2"
+  local target
+  target=$(resolve_list_path "$name") || { echo "Недопустимый список: $name" >&2; exit 1; }
+  if [ -z "$b64" ]; then
+    printf '' | atomic_write_stdin "$target" || exit 1
+    apply_post_list_save "$name"
+    printf 'OK\n'
+    return 0
+  fi
+  local tmp="$target.dec.$$"
+  if printf '%s' "$b64" | decode_b64_stdin > "$tmp"; then
+    tr -d '\r' < "$tmp" | atomic_write_stdin "$target"
+    local rc=$?
+    rm -f "$tmp" 2>/dev/null || true # глушение-обосновано: очистка tmp
+    [ "$rc" -eq 0 ] || exit 1
+    apply_post_list_save "$name"
+    printf 'OK\n'
+  else
+    rm -f "$tmp" 2>/dev/null || true # глушение-обосновано: очистка tmp при ошибке base64
+    echo "Ошибка декодирования Base64" >&2
+    exit 1
+  fi
+}
+
+cmd_save_config_b64() {
+  local b64="$1"
+  [ -n "$b64" ] || { echo "Пустой payload конфигурации" >&2; exit 1; }
+  local tmp="$CONFFILE.dec.$$"
+  if printf '%s' "$b64" | decode_b64_stdin > "$tmp"; then
+    # Проверка синтаксиса shell перед атомарной заменой
+    if ! sh -n "$tmp" 2>/dev/null; then # глушение-обосновано: сообщение об ошибке выводится явно
+      rm -f "$tmp" 2>/dev/null || true # глушение-обосновано: очистка невалидного tmp
+      echo "Синтаксическая ошибка в конфигурации" >&2
+      exit 1
+    fi
+    tr -d '\r' < "$tmp" | atomic_write_stdin "$CONFFILE"
+    local rc=$?
+    rm -f "$tmp" 2>/dev/null || true # глушение-обосновано: очистка tmp
+    [ "$rc" -eq 0 ] || exit 1
+    printf 'OK\n'
+  else
+    rm -f "$tmp" 2>/dev/null || true # глушение-обосновано: очистка tmp
+    echo "Ошибка декодирования Base64" >&2
+    exit 1
+  fi
+}
+
+# Чанк-загрузка для обхода лимита ARG_MAX:
+#   upload-begin <token>
+#   upload-chunk <token> <b64_part>
+#   upload-commit-list <token> <list_name>
+#   upload-commit-config <token>
+sanitize_token() {
+  case "$1" in
+    ''|*[!A-Za-z0-9_-]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+# ==============================================================================
+# Диспетчер команд
+# ==============================================================================
+CMD="${1:-status}"
+shift 2>/dev/null || true # глушение-обосновано: аргументов может не быть
+
+case "$CMD" in
+  start|stop|restart|reload|unstick|recover|refresh-uids|dry-run|status)
+    exec sh "$SERVICE_SH" "$CMD" "$@"
+    ;;
+  json-status)
+    cmd_json_status
+    ;;
+  list-strategies)
+    cmd_list_strategies_sorted
+    ;;
+  get-config)
+    if [ ! -f "$CONFFILE" ]; then
+      echo "Файл конфигурации не найден: $CONFFILE" >&2
+      exit 1
+    fi
+    cat "$CONFFILE"
+    ;;
+  get-config-b64)
+    [ -f "$CONFFILE" ] || { echo "Файл конфигурации не найден: $CONFFILE" >&2; exit 1; }
+    encode_b64 "$CONFFILE"
+    printf '\n'
+    ;;
+  save-config-b64)
+    cmd_save_config_b64 "$1"
+    ;;
+  save-config-stdin)
+    tmp_cfg="$CONFFILE.in.$$"
+    cat > "$tmp_cfg"
+    if ! sh -n "$tmp_cfg" 2>/dev/null; then # глушение-обосновано: явная ошибка ниже
+      rm -f "$tmp_cfg" 2>/dev/null || true # глушение-обосновано: очистка tmp
+      echo "Синтаксическая ошибка в конфигурации" >&2
+      exit 1
+    fi
+    tr -d '\r' < "$tmp_cfg" | atomic_write_stdin "$CONFFILE" || { rm -f "$tmp_cfg" 2>/dev/null; exit 1; } # глушение-обосновано: очистка tmp
+    rm -f "$tmp_cfg" 2>/dev/null || true # глушение-обосновано: очистка tmp
+    printf 'OK\n'
+    ;;
+  get-list)
+    target=$(resolve_list_path "$1") || { echo "Недопустимый список: $1" >&2; exit 1; }
+    [ -f "$target" ] || : > "$target"
+    cat "$target"
+    ;;
+  get-list-b64)
+    target=$(resolve_list_path "$1") || { echo "Недопустимый список: $1" >&2; exit 1; }
+    [ -f "$target" ] || : > "$target"
+    encode_b64 "$target"
+    printf '\n'
+    ;;
+  save-list-b64)
+    cmd_save_list_b64 "$1" "$2"
+    ;;
+  save-list-stdin)
+    name="$1"
+    target=$(resolve_list_path "$name") || { echo "Недопустимый список: $name" >&2; exit 1; }
+    tr -d '\r' | atomic_write_stdin "$target" || exit 1
+    apply_post_list_save "$name"
+    printf 'OK\n'
+    ;;
+  upload-begin)
+    tok="$1"
+    sanitize_token "$tok" || { echo "Недопустимый токен загрузки" >&2; exit 1; }
+    : > "$TMPDIR_UPLOAD/${tok}.b64" || exit 1
+    printf 'OK\n'
+    ;;
+  upload-chunk)
+    tok="$1"; part="$2"
+    sanitize_token "$tok" || { echo "Недопустимый токен загрузки" >&2; exit 1; }
+    [ -f "$TMPDIR_UPLOAD/${tok}.b64" ] || { echo "Сессия загрузки не найдена" >&2; exit 1; }
+    printf '%s' "$part" >> "$TMPDIR_UPLOAD/${tok}.b64" || exit 1
+    printf 'OK\n'
+    ;;
+  upload-commit-list)
+    tok="$1"; name="$2"
+    sanitize_token "$tok" || { echo "Недопустимый токен загрузки" >&2; exit 1; }
+    up="$TMPDIR_UPLOAD/${tok}.b64"
+    [ -f "$up" ] || { echo "Сессия загрузки не найдена" >&2; exit 1; }
+    b64_data=$(cat "$up")
+    rm -f "$up" 2>/dev/null || true # глушение-обосновано: очистка буфера
+    cmd_save_list_b64 "$name" "$b64_data"
+    ;;
+  upload-commit-config)
+    tok="$1"
+    sanitize_token "$tok" || { echo "Недопустимый токен загрузки" >&2; exit 1; }
+    up="$TMPDIR_UPLOAD/${tok}.b64"
+    [ -f "$up" ] || { echo "Сессия загрузки не найдена" >&2; exit 1; }
+    b64_data=$(cat "$up")
+    rm -f "$up" 2>/dev/null || true # глушение-обосновано: очистка буфера
+    cmd_save_config_b64 "$b64_data"
+    ;;
+  set-strategy)
+    val="$1"
+    case "$val" in
+      strategy_[0-9]|strategy_[0-9][0-9])
+        [ -f "$STRATDIR/$val" ] || { echo "Стратегия не найдена: $val" >&2; exit 1; }
+        set_conf_kv "$CONFFILE" "SELECTED_STRATEGY" "$val" || exit 1
+        printf 'OK\n'
+        ;;
+      *)
+        echo "Недопустимая стратегия: $val" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  set-strategy-mode)
+    val="$1"
+    case "$val" in
+      SMART|PRESET|CUSTOM)
+        set_conf_kv "$CONFFILE" "STRATEGY_MODE" "$val" || exit 1
+        printf 'OK\n'
+        ;;
+      *)
+        echo "Недопустимый режим стратегии: $val" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  set-hostlist-mode)
+    val="$1"
+    case "$val" in
+      AUTO|LIST|ALL)
+        set_conf_kv "$CONFFILE" "HOSTLIST_MODE" "$val" || exit 1
+        printf 'OK\n'
+        ;;
+      *)
+        echo "Недопустимый режим списка доменов: $val" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  set-hotspot)
+    val="$1"
+    case "$val" in
+      0|1)
+        set_conf_kv "$CONFFILE" "ENABLE_HOTSPOT" "$val" || exit 1
+        printf 'OK\n'
+        ;;
+      *)
+        echo "Недопустимое значение ENABLE_HOTSPOT: $val" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  set-bool)
+    key="$1"; val="$2"
+    if ! is_bool_conf_key "$key"; then
+      echo "Недопустимый булев параметр: $key" >&2
+      exit 1
+    fi
+    case "$val" in
+      0|1)
+        set_conf_kv "$CONFFILE" "$key" "$val" || exit 1
+        printf 'OK\n'
+        ;;
+      *)
+        echo "Недопустимое значение для $key: $val (ожидается 0 или 1)" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  set-config-key)
+    key="$1"; val="$2"
+    if ! is_allowed_conf_key "$key"; then
+      echo "Запрещенный параметр конфигурации: $key" >&2
+      exit 1
+    fi
+    if [ "$key" = "RXDESYNC_MODE" ]; then
+      case "$val" in window_guard|zwp_split|observe) ;; *) echo "Недопустимый RXDESYNC_MODE: $val" >&2; exit 1 ;; esac
+    fi
+    set_conf_kv "$CONFFILE" "$key" "$val" || exit 1
+    printf 'OK\n'
+    ;;
+  set-custom-args)
+    val="$1"
+    set_conf_kv "$CONFFILE" "NFQWS_ARGS_CUSTOM" "$val" || exit 1
+    printf 'OK\n'
+    ;;
+  set-custom-args-b64)
+    if [ -z "$1" ]; then
+      set_conf_kv "$CONFFILE" "NFQWS_ARGS_CUSTOM" "" || exit 1
+    else
+      dec=$(printf '%s' "$1" | decode_b64_stdin | tr -d '\r\n') || { echo "Ошибка декодирования Base64" >&2; exit 1; }
+      set_conf_kv "$CONFFILE" "NFQWS_ARGS_CUSTOM" "$dec" || exit 1
+    fi
+    printf 'OK\n'
+    ;;
+  get-logs)
+    lines=$(num_or "$1" 200)
+    [ "$lines" -gt 2000 ] && lines=2000
+    printf '=== service.log ===\n'
+    [ -f "$LOGFILE" ] && tail -n "$lines" "$LOGFILE" 2>/dev/null || printf '(пусто)\n' # глушение-обосновано: файл может отсутствовать
+    if [ -f "$DEBUG_LOG" ] && [ -s "$DEBUG_LOG" ]; then
+      printf '\n=== nfqws2-debug.log ===\n'
+      tail -n "$lines" "$DEBUG_LOG" 2>/dev/null || true # глушение-обосновано: файл может отсутствовать
+    fi
+    ;;
+  clear-logs)
+    : > "$LOGFILE"
+    : > "$DEBUG_LOG"
+    rm -f "${LOGFILE}.1" "${DEBUG_LOG}.1" 2>/dev/null || true # глушение-обосновано: старых архивов может не быть
+    printf 'OK\n'
+    ;;
+  clear-auto-list)
+    : > "$AUTO_LIST"
+    printf 'OK\n'
+    ;;
+  test-connectivity)
+    cmd_test_connectivity
+    ;;
+  dpi-diagnose)
+    cmd_dpi_diagnose
+    ;;
+  discover-ggc)
+    cmd_discover_ggc
+    ;;
+  probe-domain)
+    cmd_probe_domain "${1:-}" "${2:-}"
+    ;;
+  auto-select)
+    cmd_auto_select "${1:-}"
+    ;;
+  exclude-from-auto)
+    cmd_exclude_from_auto "${1:-}"
+    ;;
+  remove-from-auto)
+    cmd_remove_from_auto "${1:-}"
+    ;;
+  clean-broad-user)
+    cmd_clean_broad_user
+    ;;
+  get-domain-strategies)
+    cmd_get_domain_strategies
+    ;;
+  set-domain-strategy)
+    cmd_set_domain_strategy "${1:-}" "${2:-}" "${3:-}" "${4:-}"
+    ;;
+  remove-domain-strategy)
+    cmd_remove_domain_strategy "${1:-}" "${2:-}" "${3:-}"
+    ;;
+  clear-domain-strategies)
+    cmd_clear_domain_strategies "${1:-}"
+    ;;
+  deep-check)
+    cmd_deep_check
+    ;;
+  *)
+    echo "Неизвестная команда: $CMD" >&2
+    exit 1
+    ;;
+esac
